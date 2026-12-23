@@ -131,7 +131,7 @@ export const PUT_AWAY_LINE =
 // Retention's one line, under its control on Limits (jobs/lifecycle.go in the
 // framework).
 export const ARCHIVE_IDLE_LINE =
-  "Archives a session with no turn or message for this long, which removes its home and its copy. 0 is never.";
+  "Archives a session with no turn or message for this long, which removes its home and its copy. 0 is off, and it stays off unless you set a number of days.";
 
 const GROUPS: Group[] = [
   {
@@ -182,7 +182,7 @@ const GROUPS: Group[] = [
         line: "The most all the work from one of your turns may cost, at any depth. Past it, the next request is refused. 0 is off." },
       { key: "workspaces.put_away_after_minutes", name: "Put a copy away after", kind: { t: "number", whole: true }, unit: "minutes", optional: true, dflt: 30,
         line: PUT_AWAY_LINE },
-      { key: "workspaces.archive_idle_days", name: "Archive an idle session after", kind: { t: "number", whole: true }, unit: "days", optional: true, dflt: 7,
+      { key: "workspaces.archive_idle_days", name: "Archive an idle session after", kind: { t: "number", whole: true }, unit: "days", optional: true, dflt: 0,
         line: ARCHIVE_IDLE_LINE },
     ],
     side: [
@@ -192,7 +192,7 @@ const GROUPS: Group[] = [
     ],
     sideIf: {
       key: "workspaces.archive_idle_days",
-      line: "Idle sessions are looked for once a day. A message brings an archived session back.",
+      line: "With a number of days set, idle sessions are looked for once a day. A message brings an archived session back.",
     },
   },
   {

@@ -1723,7 +1723,8 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
             </div>
             {/* The same status slot as the list card, less the mode, which the
                 label after the agent says: a lock when archived, and the
-                latest turn's state as an icon. */}
+                latest turn's state as an icon. Not whether it is old: that
+                follows the list's clock, and its card there says it. */}
             <SessionStatus lock={archived ? 'Archived' : null} state={state} />
             {/* The session's one agent, and for a thread another agent asked
                 for, a link to the thread that asked. */}

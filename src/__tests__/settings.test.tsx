@@ -435,7 +435,7 @@ describe('the Settings page', () => {
     expect(api.patchPolicy.mock.calls[0][0]).toEqual({ workspaces: { put_away_after_minutes: 45 } });
   });
 
-  it('sets how many idle days archive a session: 7 as read, 0 for never', async () => {
+  it('sets how many idle days archive a session: a stored 7 as it is, 0 for off', async () => {
     const { api } = fakeApi();
     const { container } = await render(<SettingsPage api={api} onBack={() => {}} />);
     await flush();
@@ -450,6 +450,21 @@ describe('the Settings page', () => {
     await click(button(container, 'Save'));
     await flush();
     expect(api.patchPolicy.mock.calls[0][0]).toEqual({ workspaces: { archive_idle_days: 0 } });
+  });
+
+  it('archiving idle sessions is off by default: 0, as the other limits show off', async () => {
+    const { api, state } = fakeApi();
+    (state.policy as { workspaces: { archive_idle_days: number } }).workspaces.archive_idle_days = 0;
+    const { container } = await render(<SettingsPage api={api} onBack={() => {}} />);
+    await flush();
+    await pick(container, '[data-part="limits"]');
+    const row = container.querySelector('[data-key="workspaces.archive_idle_days"]')!;
+    const input = row.querySelector('input') as HTMLInputElement;
+    expect(input.value).toBe('0');
+    // An empty box shows the default.
+    expect(input.placeholder).toBe('0');
+    expect(row.querySelector('.pg-note')!.textContent).toContain('0 is off, and it stays off unless you set a number of days.');
+    expect(container.querySelector('.pg-side')!.textContent).toContain('With a number of days set, idle sessions are looked for once a day.');
   });
 
   it('takes a number only as plain digits, in every number box', async () => {

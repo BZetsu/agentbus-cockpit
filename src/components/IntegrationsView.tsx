@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  branchOf,
   Integration,
   IntegrationPackage,
   IntegrationsApi,
@@ -47,7 +46,7 @@ interface Known {
 const KNOWN: Record<string, Known> = {
   github: {
     rights: 'Contents: read and write. Pull requests: read and write. Actions: read. Metadata: read.',
-    make: 'Make a fine-grained token at GitHub with an expiry date. Give it only the repositories agents work in: they can read, and push agent branches to, every repository it reaches.',
+    make: 'Make a fine-grained token at GitHub with an expiry date. Give it only the repositories agents work in: they can read and push to every repository it reaches. GitHub decides what a push may change, so set the rulesets of those repositories first.',
     placeholder: 'github_pat_…',
     labels: {
       repo: {
@@ -198,9 +197,8 @@ export const IntegrationsView: React.FC<{
           title={`Remove ${titleOf(removing)}?`}
           line={
             <>
-              Agents lose its tools{removing.remote && ' and its git address'}. {PRODUCT} also removes the token it keeps
-              {removing.git && ' and its copies of the repositories'}. Everything at {titleOf(removing)} stays, the token too: revoke it there if you no
-              longer need it. The record of past calls stays.
+              Agents lose its tools{removing.remote && ' and its git address'}. {PRODUCT} also removes the token it keeps.
+              Everything at {titleOf(removing)} stays, the token too: revoke it there if you no longer need it. The record of past calls stays.
             </>
           }
           action="Remove"
@@ -240,7 +238,6 @@ const Card: React.FC<{
   const pr = pullRequestRule(i);
   const repo = pr?.repo && !/[*,]/.test(pr.repo) ? pr.repo : '<owner>/<repo>';
   const address = i.remote && `$AGENTBUS_URL${i.remote}${repo}.git`;
-  const branches = i.git?.push.map(branchOf).join(', ');
   const rights = i.from && KNOWN[i.from.package]?.rights;
   return (
     <div className="connect-step int-card" data-integration={i.name}>
@@ -301,8 +298,9 @@ const Card: React.FC<{
       </div>
       {address && (
         <span className="nd-note">
-          An agent can fetch from the git address and push to any {branches} branch
-          {opensPullRequests(i) && ', then open a pull request from it'}. {PRODUCT} refuses a push to any other branch. Your rules decide a fetch as{' '}
+          An agent can fetch from the git address and push to it with this token
+          {opensPullRequests(i) && `, and open pull requests${pr?.head ? ` from ${pr.head} branches` : ''}`}. What a push may change is decided at{' '}
+          {titleOf(i)}, by the token's rights and the repository's rulesets, so set those first. Your rules decide a fetch as{' '}
           <code>{i.name}_git_read</code> and a push as <code>{i.name}_git_push</code>.
         </span>
       )}

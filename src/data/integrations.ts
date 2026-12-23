@@ -28,7 +28,7 @@ export interface Integration {
   secret_version?: string;
   mcp?: { endpoint: string; tools: IntegrationTool[]; checks?: Record<string, ArgCheck[]> };
   http?: { endpoint: string; paths: { name: string; method: string; match: string; kind: string }[] };
-  git?: { endpoint: string; push: string[] };
+  git?: { endpoint: string };
   // With a git form: the path its repositories are served at.
   remote?: string;
   from?: { package: string; version: number };
@@ -136,9 +136,6 @@ export function readinessOf(i: Integration, secret: SecretStatus | undefined): R
     return { ok: false, state: unchecked, todo: 'A token is checked only when the integration is added. To check this one, remove the integration and add it again with the token.' };
   return { ok: true, state: 'ready' };
 }
-
-// A push pattern as a person reads it: refs/heads/agent/* is agent/*.
-export const branchOf = (ref: string) => ref.replace(/^refs\/heads\//, '');
 
 // The tools agents get, and those the service did not give.
 export function toolsOf(i: Integration): { served: IntegrationTool[]; missing: string[] } {

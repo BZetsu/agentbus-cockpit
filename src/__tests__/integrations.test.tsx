@@ -133,7 +133,7 @@ const record = (version: string, repo: string) => ({
       ],
     },
   },
-  git: { endpoint: 'https://github.com', user: 'x-access-token', push: ['refs/heads/agent/*'] },
+  git: { endpoint: 'https://github.com', user: 'x-access-token' },
   remote: '/api/v0/integrations/github/git/',
   from: { package: 'github', version: 3 },
   added: '2026-12-23T07:00:00Z',
@@ -198,7 +198,7 @@ describe('Integrations', () => {
     expect(card(c)?.querySelector('.cs-status')?.textContent).toBe('ready');
     expect(card(c)?.querySelector('.int-git code')?.textContent).toBe('$AGENTBUS_URL/api/v0/integrations/github/git/staysup/agentbus.git');
     expect(card(c)?.textContent).toContain(
-      'push to any agent/* branch, then open a pull request from it. AgentBus refuses a push to any other branch. Your rules decide a fetch as github_git_read and a push as github_git_push.'
+      "An agent can fetch from the git address and push to it with this token, and open pull requests from agent/* branches. What a push may change is decided at GitHub, by the token's rights and the repository's rulesets, so set those first. Your rules decide a fetch as github_git_read and a push as github_git_push."
     );
     expect(card(c)?.textContent).toContain('in staysup/agentbus, from agent/*, onto main');
     expect(card(c)?.querySelector('.int-missing')?.textContent).toBe('get_job_logs');
@@ -380,7 +380,7 @@ describe('Integrations', () => {
     const c = await page();
     await click(c.querySelector('.int-remove'));
     const ask = document.querySelector('.int-remove-ask')!;
-    expect(ask.textContent).toContain('AgentBus also removes the token it keeps and its copies of the repositories.');
+    expect(ask.textContent).toContain('AgentBus also removes the token it keeps. Everything at');
     expect(ask.textContent).toContain('Everything at GitHub stays, the token too');
     expect(writes(s)).toEqual([]);
     s.fail['DELETE /api/v0/integrations/github'] = { status: 500, error: 'the change could not be saved' };
@@ -422,6 +422,23 @@ describe('Integrations', () => {
     expect(readinessOf({ ...i, mcp: undefined }, set).state).toBe('not checked yet');
     expect(readinessOf(i, undefined).state).toBe('no token');
     expect(readinessOf(i, { ...set, version: 'other' }).state).toBe('token changed');
+  });
+
+  it.each([
+    ['without push', {}],
+    ['with push, from an earlier service', { push: ['refs/heads/agent/*'] }],
+  ])('a git form %s: the same note, and no branch list', async (_name, extra) => {
+    const s = service();
+    s.secret = { version: 'v1', value: GOOD, set_at: '2026-12-23T06:00:00Z' };
+    const kept = record('v1', 'staysup/agentbus');
+    // No tools, so no pull requests; at another host.
+    s.kept = { ...kept, title: 'Forge', from: undefined, mcp: undefined, git: { ...kept.git, ...extra } };
+    const c = await page();
+    expect(card(c)?.querySelector('.int-git code')?.textContent).toBe('$AGENTBUS_URL/api/v0/integrations/github/git/<owner>/<repo>.git');
+    const note = card(c)?.querySelector('.nd-note')?.textContent;
+    expect(note).toBe(
+      "An agent can fetch from the git address and push to it with this token. What a push may change is decided at Forge, by the token's rights and the repository's rulesets, so set those first. Your rules decide a fetch as github_git_read and a push as github_git_push."
+    );
   });
 
   it('an older service shows the secrets as before, and is asked for no integration', async () => {
