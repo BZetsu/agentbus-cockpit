@@ -272,12 +272,15 @@ describe('live rows in the app', () => {
     const send = async (e: Partial<CockpitEvent> & { kind: string }) => {
       await act(async () => push!(ev(e)));
     };
-    // b is not shown, so its events schedule one list refresh after LIST_REFRESH_MS.
+    // An event that changes a row schedules one list refresh after
+    // LIST_REFRESH_MS; a priced call does not. Each step's list must be taken
+    // by that step, or the next one would take it.
     const refresh = async () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(LIST_REFRESH_MS);
       });
       await flush();
+      expect(lists, 'the refresh took the list the step put there').toHaveLength(0);
     };
     return { r, rowText, send, refresh, lists, rowsAt };
   }
@@ -290,10 +293,11 @@ describe('live rows in the app', () => {
     expect(rowText('b')).toContain('$0.35');
     // The list the stream started from lands again (seq 10): the call at 11 is kept on top.
     lists.push({ store: 'st', seq: 10, sessions: rowsAt(0.3) });
+    await send({ seq: 12, session: 'b', kind: 'approval.requested', approval: 'ap' });
     await refresh();
     expect(rowText('b')).toContain('$0.35');
     // An older list (seq 8) is ignored.
-    await send({ seq: 12, session: 'b', kind: 'approval.decided', approval: 'ap' });
+    await send({ seq: 13, session: 'b', kind: 'approval.decided', approval: 'ap' });
     lists.push({ store: 'st', seq: 8, sessions: rowsAt(0.1) });
     await refresh();
     expect(rowText('b')).toContain('$0.35');

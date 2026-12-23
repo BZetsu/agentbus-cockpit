@@ -957,7 +957,7 @@ export class LiveDataSource implements DataSource {
 
   // Whether POST /api/v0/sessions picks the workspace (data/sessionStart.ts).
   async opensOwnWorkspace(): Promise<boolean> {
-    return opensOwnWorkspace(await this.describe());
+    return opensOwnWorkspace((await this.describe()).openapi);
   }
 
   // POST /api/v0/turns with session: the next turn of a session, in its own
@@ -1284,40 +1284,51 @@ export class LiveDataSource implements DataSource {
     if (!res.ok) throw new Error(await apiError(res));
   }
 
-  // GET /api/v0/openapi.json, read once for every question asked of it.
-  private openapi?: Promise<unknown>;
-  private describe(): Promise<unknown> {
-    if (!this.openapi) {
-      this.openapi = (async () => {
+  // GET /api/v0/openapi.json, read once for every question asked of it, with
+  // the build it was read under: undefined when the version could not be read.
+  private described?: Promise<{ build?: string; openapi: unknown }>;
+  private describe(known?: string): Promise<{ build?: string; openapi: unknown }> {
+    if (!this.described) {
+      const read = (async () => {
+        const build = known ?? (await this.build().catch(() => undefined));
         const res = await fetch(`${this.baseUrl}/api/v0/openapi.json`, { headers: this.headers() });
         if (!res.ok) throw new Error(await apiError(res));
-        return res.json();
+        return { build, openapi: (await res.json()) as unknown };
       })();
+      this.described = read;
       // A failed read is tried again next time.
-      this.openapi.catch(() => (this.openapi = undefined));
+      read.catch(() => {
+        if (this.described === read) this.described = undefined;
+      });
     }
-    return this.openapi;
+    return this.described;
+  }
+
+  // Which build answers now, as one string to compare.
+  private async build(): Promise<string> {
+    return JSON.stringify(await this.getVersion());
   }
 
   // Whether the service steers (data/steer.ts).
   async steers(): Promise<boolean> {
-    return takesSteer(await this.describe());
+    return takesSteer((await this.describe()).openapi);
   }
 
   // Whether POST /api/v0/sessions takes the session's agent (data/sessionAgent.ts).
   async takesSessionAgent(): Promise<boolean> {
-    return takesSessionAgent(await this.describe());
+    return takesSessionAgent((await this.describe()).openapi);
   }
 
   // Whether the stream says every change of the turn list and the ons
   // (data/listEvents.ts). The service may have been replaced by another build
-  // since its description was read: then it is read again.
-  private describedBuild?: string;
+  // since its description was read: one not read under the build that answers
+  // now is dropped and read again.
   async tellsLists(): Promise<boolean> {
-    const build = JSON.stringify(await this.getVersion());
-    if (this.describedBuild !== undefined && this.describedBuild !== build) this.openapi = undefined;
-    this.describedBuild = build;
-    return tellsLists(await this.describe());
+    const build = await this.build();
+    const held = this.described;
+    const was = await held?.catch(() => undefined);
+    if (held && this.described === held && was?.build !== build) this.described = undefined;
+    return tellsLists((await this.describe(build)).openapi);
   }
 
   async getVersion(): Promise<VersionInfo> {

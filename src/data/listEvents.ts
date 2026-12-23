@@ -63,9 +63,10 @@ const ASK_AGAIN_MS = 60_000;
 const RETRY_MAX_MS = 30_000;
 
 export interface ListFeed {
-  // The stream says every change of the lists, so none is polled. False
-  // until the service has said so.
-  live: boolean;
+  // The lists are polled (listsPolled, below: the one place that decides).
+  polled: boolean;
+  // The app holds the stream now (streamHeld).
+  stream: boolean;
   // The messages a running turn was given as notes, each with that turn, as
   // the stream said (context.added). It is the last word on them: control
   // stores the event before it marks the message delivered, so a read made
@@ -75,13 +76,40 @@ export interface ListFeed {
   follow(list: ListName, read: () => void): () => void;
   // One streamed event.
   hear(e: CockpitEvent): void;
-  // The stream started, or came back: every list is read once, and the
-  // service, which may be another build now, is asked again what it tells.
+  // The stream starts from a snapshot: every list is read once.
   restarted(): void;
+  // The stream is up, or it is down (broken, reconnecting or let go). Up, the
+  // service, which may be another build now, is asked again what it tells;
+  // back after a drop with no snapshot since, every list is read once.
+  connected(up: boolean): void;
 }
 
-export function useListFeed(source: DataSource): ListFeed {
-  const [live, setLive] = useState(false);
+// What the page on screen wants of the stream: always; only from a service
+// that tells what the lists need, since the page has no other use for it
+// (Machines); or not at all (a hidden tab, or a page with no list).
+export type StreamWish = 'always' | 'if-it-tells' | 'no';
+
+// The last known answer to what the service tells opens the stream. It does
+// not make the lists live: see listsPolled.
+function streamHeld(wish: StreamWish, tells: boolean): boolean {
+  return wish === 'always' || (wish === 'if-it-tells' && tells);
+}
+
+// Whether the lists are polled. They follow events only while the stream is
+// connected and the service at its other end has said, since it connected,
+// that it tells every change. In every other state they are polled, but one:
+// a stream let go on purpose from a service that tells. No list is on screen
+// then, and all are read when the stream starts again.
+function listsPolled(wish: StreamWish, tells: boolean, confirmed: boolean): boolean {
+  if (confirmed && tells) return false;
+  return !(wish === 'no' && tells);
+}
+
+export function useListFeed(source: DataSource, wish: StreamWish): ListFeed {
+  // What the service last said it tells. Kept while the stream is down.
+  const [tells, setTells] = useState(false);
+  // The service said it on the connection that is up now.
+  const [confirmed, setConfirmed] = useState(false);
   const [given, setGiven] = useState<ReadonlyMap<string, string>>(new Map());
   const feed = useMemo(() => {
     const readers = new Map<ListName, Set<() => void>>();
@@ -89,6 +117,10 @@ export function useListFeed(source: DataSource): ListFeed {
     let settle: ReturnType<typeof setTimeout> | null = null;
     let retry: ReturnType<typeof setTimeout> | null = null;
     let asked = 0;
+    // The connection that is up, by number; 0 while there is none.
+    let conn = 0;
+    let conns = 0;
+    let behind = false;
     const tell = (names: readonly ListName[]) => {
       if (names.length === 0) return;
       for (const n of names) due.add(n);
@@ -102,14 +134,18 @@ export function useListFeed(source: DataSource): ListFeed {
     const ask = () => {
       if (!source.tellsLists) return;
       const mine = ++asked;
+      const on = conn;
       if (retry) clearTimeout(retry);
       retry = null;
       source.tellsLists().then(
-        (yes) => mine === asked && setLive(yes),
-        () => {
-          // Not known: poll, and ask again.
+        (yes) => {
           if (mine !== asked) return;
-          setLive(false);
+          setTells(yes);
+          if (on !== 0 && on === conn) setConfirmed(true);
+        },
+        () => {
+          // Not known: the lists stay polled. Ask again.
+          if (mine !== asked) return;
           retry = setTimeout(ask, ASK_AGAIN_MS);
         }
       );
@@ -127,7 +163,19 @@ export function useListFeed(source: DataSource): ListFeed {
       },
       ask,
       restarted() {
+        behind = false;
         tell(ALL);
+      },
+      connected(up: boolean) {
+        setConfirmed(false);
+        if (!up) {
+          conn = 0;
+          behind = true;
+          return;
+        }
+        conn = ++conns;
+        if (behind) tell(ALL);
+        behind = false;
         ask();
       },
       stop() {
@@ -144,15 +192,20 @@ export function useListFeed(source: DataSource): ListFeed {
     feed.ask();
     return () => feed.stop();
   }, [feed]);
-  return useMemo(() => ({ live, given, follow: feed.follow, hear: feed.hear, restarted: feed.restarted }), [live, given, feed]);
+  const polled = listsPolled(wish, tells, confirmed);
+  const stream = streamHeld(wish, tells);
+  return useMemo(
+    () => ({ polled, stream, given, follow: feed.follow, hear: feed.hear, restarted: feed.restarted, connected: feed.connected }),
+    [polled, stream, given, feed]
+  );
 }
 
 // Keeps one list current: read runs at once (with atOnce false and a feed that
-// is not live, everyMs later), then each time the feed says the list changed,
-// and every everyMs too while the feed is not live. One read runs at a time; a change that comes meanwhile is followed by one more read,
-// so the last state wins. read gets a check that says whether its answer is
-// still wanted, and throws when it failed: it is then tried again. Returns a
-// function that reads now.
+// is polled, everyMs later), then each time the feed says the list changed,
+// and every everyMs too while it is polled. One read runs at a time; a change
+// that comes meanwhile is followed by one more read, so the last state wins.
+// read gets a check that says whether its answer is still wanted, and throws
+// when it failed: it is then tried again. Returns a function that reads now.
 export function useListRead(
   feed: ListFeed | undefined,
   list: ListName,
@@ -160,9 +213,9 @@ export function useListRead(
   everyMs: number,
   atOnce = true
 ): () => void {
-  const live = !!feed?.live;
-  const liveRef = useRef(live);
-  liveRef.current = live;
+  const polled = feed?.polled ?? true;
+  const polledRef = useRef(polled);
+  polledRef.current = polled;
   const run = useRef<() => void>(() => {});
   const plan = useRef<() => void>(() => {});
   const follow = feed?.follow;
@@ -179,7 +232,7 @@ export function useListRead(
       if (timer) clearTimeout(timer);
       timer = null;
       if (!on || reading) return;
-      if (!liveRef.current) timer = setTimeout(go, everyMs);
+      if (polledRef.current) timer = setTimeout(go, everyMs);
       else if (!begun) void go();
       else if (failed > 0) timer = setTimeout(go, Math.min(everyMs * 2 ** (failed - 1), RETRY_MAX_MS));
     };
@@ -213,8 +266,9 @@ export function useListRead(
     };
   }, [follow, list, read, everyMs, atOnce]);
 
-  // The timer starts or stops when the service's answer arrives.
-  useEffect(() => plan.current(), [live]);
+  // The timer starts or stops as the feed changes over. It starts a whole
+  // everyMs away, so a short drop of the stream polls nothing.
+  useEffect(() => plan.current(), [polled]);
 
   return useCallback(() => run.current(), []);
 }

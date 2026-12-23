@@ -12,6 +12,7 @@ import { TurnsClient } from '../data/jobs';
 import { listsOf, tellsLists } from '../data/listEvents';
 import { LiveDataSource } from '../data/LiveDataSource';
 import { resetClock } from '../data/liveStatus';
+import { HIDDEN_POLL_MS } from '../data/useHiddenTurnWatch';
 import { STREAM_HIDDEN_MS } from '../data/useTabShown';
 import { CockpitEvent } from '../types';
 import { resetAttention } from '../utils/tabAttention';
@@ -49,6 +50,16 @@ function fakeService() {
     kinds: [...OLD_KINDS, ...NEW_KINDS] as string[] | null,
     turns: [{ id: 't_1', session: 's1', number: 1, agent: 'claude', state: 'completed', asked: '2026-12-23T09:00:00Z' }] as Row[],
     approvals: [] as unknown[],
+    // The sessions listed beside s1.
+    others: [] as string[],
+    // The event stream alone is down; the version cannot be read.
+    eventsDown: false,
+    versionDown: false,
+    // The version's answer waits until release().
+    holdVersion: false,
+    // Reads of these sessions' own turns fail; or wait until release().
+    failSessions: [] as string[],
+    holdSessions: false,
     ons: [] as unknown[],
     rowState: 'completed',
     message: { state: 'pending' } as Record<string, unknown>,
@@ -65,6 +76,7 @@ function fakeService() {
     const p = url.pathname.replace('/api/v0', '');
     if (p === '/events') {
       count('/events');
+      if (s.eventsDown) return json({ error: 'no stream' }, 503);
       if (url.searchParams.get('store') !== s.store) return json({ error: 'another store' }, 409);
       const body = new ReadableStream<Uint8Array>({
         start(c) {
@@ -88,18 +100,25 @@ function fakeService() {
       return answer;
     }
     count(p === '/turns' ? '/turns?session' : p);
-    if (p === '/turns') return json({ store: s.store, seq: s.seq, turns: s.turns, next_before: null });
+    if (p === '/turns') {
+      const id = url.searchParams.get('session')!;
+      count(`/turns of ${id}`);
+      if (s.holdSessions) await new Promise<void>((done) => held.push(done));
+      if (s.failSessions.includes(id)) return json({ error: 'busy' }, 500);
+      return json({ store: s.store, seq: s.seq, turns: s.turns.filter((t) => t.session === id), next_before: null });
+    }
     if (p === '/sessions')
       return json({
         store: s.store,
         seq: s.seq,
-        sessions: [{ id: 's1', agent: 'claude', first_agent_id: 'a1', title: 'One', started: '2026-12-23T09:00:00Z', last: '2026-12-23T09:00:00Z', open: false, turns: 1, resumable: true, state: s.rowState }],
+        sessions: ['s1', ...s.others].map((id) => ({ id, agent: 'claude', first_agent_id: 'a1', title: `Session ${id}`, started: '2026-12-23T09:00:00Z', last: '2026-12-23T09:00:00Z', open: false, turns: 1, resumable: true, state: s.rowState })),
         next_before: null,
       });
     if (p === '/ons') return json({ ons: s.ons });
     if (p === '/approvals') return json({ approvals: s.approvals });
     if (p === '/agents') return json({ agents: [{ id: 'a1', name: 'Claude', harness: 'claude', access: 'subscription' }] });
-    if (p === '/version') return json({ version: s.version, modified: false });
+    if (p === '/version' && s.holdVersion) await new Promise<void>((done) => held.push(done));
+    if (p === '/version') return s.versionDown ? json({ error: 'busy' }, 500) : json({ version: s.version, modified: false });
     if (p === '/openapi.json') return s.kinds ? json(describing(s.kinds)) : json({ error: 'not found' }, 404);
     if (p.startsWith('/turns/')) return json({ turn: s.turns.find((t) => p === `/turns/${t.id}`) ?? null });
     if (p.includes('/messages/')) return json(s.message);
@@ -124,7 +143,7 @@ function fakeService() {
       streams.clear();
     },
     release: () => {
-      s.holdTurns = false;
+      s.holdTurns = s.holdSessions = s.holdVersion = false;
       held.splice(0).forEach((r) => r());
     },
     zero: () => Object.keys(reads).forEach((k) => delete reads[k]),
@@ -368,18 +387,189 @@ describe('a control that names the three kinds', () => {
     expect(svc.n('/turns')).toBe(0);
   });
 
-  it('a hidden tab reads no approvals, and still counts one that starts to wait', async () => {
+  it('a hidden tab reads the approvals every 10 s and counts each new one, whatever its session was doing', async () => {
+    const ap = (id: string) => ({ id, session: 's1', turn: 't_1', commands: ['git push'], rule: '', requested: '2026-12-23T10:00:00Z' });
+    svc.s.approvals = [ap('ap_0')];
     await open();
     setVisibility('hidden');
+    // The session is first seen waiting here.
+    svc.s.rowState = 'waiting-for-approval';
     await pass(STREAM_HIDDEN_MS + 500);
     svc.zero();
-    svc.s.rowState = 'waiting-for-approval';
-    await pass(30_000);
-    expect(counts()).toEqual({ '/turns': 0, '/ons': 0, '/approvals': 0 });
+    // The one that waited already is the baseline.
+    await pass(HIDDEN_POLL_MS);
+    expect(document.title).toBe('AgentBus');
+    svc.s.approvals = [ap('ap_0'), ap('ap_1')];
+    await pass(HIDDEN_POLL_MS);
     expect(document.title).toBe('(1) AgentBus');
+    // A second one, in a session that waits all along.
+    svc.s.approvals = [ap('ap_1'), ap('ap_2')];
+    await pass(HIDDEN_POLL_MS);
+    expect(document.title).toBe('(2) AgentBus');
+    expect(counts()).toEqual({ '/turns': 0, '/ons': 0, '/approvals': 3 });
     setVisibility('visible');
+    svc.zero();
     await pass(2000);
-    expect(counts()).toEqual({ '/turns': 1, '/ons': 1, '/approvals': 1 });
+    expect(svc.n('/turns')).toBeGreaterThanOrEqual(1);
+    await pass(3000);
+    svc.zero();
+    await pass(20_000);
+    expect(counts()).toEqual({ '/turns': 0, '/ons': 0, '/approvals': 0 });
+  });
+});
+
+describe('the lists follow events only on a stream that is up and whose service said it tells', () => {
+  const quiet = { '/turns': 0, '/ons': 0, '/approvals': 0 };
+  const polled = (least: number) => {
+    for (const k of LISTS) expect(svc.n(k), k).toBeGreaterThanOrEqual(least);
+  };
+
+  it('with the stream alone down, polls; with it back, stops', async () => {
+    await open();
+    svc.s.eventsDown = true;
+    svc.drop();
+    await pass(20_000);
+    polled(8);
+    expect(svc.streams.size).toBe(0);
+    svc.s.eventsDown = false;
+    await pass(40_000);
+    expect(svc.streams.size).toBe(1);
+    svc.zero();
+    await pass(20_000);
+    expect(counts()).toEqual(quiet);
+  });
+
+  it("with the stream back but the service's answer failing, polls until it is in", async () => {
+    await open();
+    svc.s.versionDown = true;
+    svc.drop();
+    await pass(5000);
+    expect(svc.streams.size).toBe(1);
+    svc.zero();
+    await pass(20_000);
+    polled(9);
+    svc.s.versionDown = false;
+    await pass(60_000);
+    svc.zero();
+    await pass(20_000);
+    expect(counts()).toEqual(quiet);
+  });
+
+  it('with the stream back and the answer slow, polls until it comes', async () => {
+    await open();
+    svc.s.holdVersion = true;
+    svc.drop();
+    await pass(5000);
+    expect(svc.streams.size).toBe(1);
+    svc.zero();
+    await pass(20_000);
+    polled(9);
+    svc.release();
+    await pass(1000);
+    svc.zero();
+    await pass(20_000);
+    expect(counts()).toEqual(quiet);
+  });
+
+  it('on Machines: down, polls; back, stops', async () => {
+    window.history.replaceState(null, '', '/machines');
+    await render(<App dataSource={new LiveDataSource({ baseUrl: BASE, token: 't' })} queue={new TurnsClient(BASE, 't')} />);
+    await pass(5000);
+    expect(svc.streams.size).toBe(1);
+    svc.s.eventsDown = true;
+    svc.drop();
+    svc.zero();
+    await pass(20_000);
+    expect(svc.n('/turns')).toBeGreaterThanOrEqual(8);
+    svc.s.eventsDown = false;
+    await pass(40_000);
+    expect(svc.streams.size).toBe(1);
+    svc.zero();
+    await pass(20_000);
+    expect(counts()).toEqual(quiet);
+  });
+});
+
+describe("a failed read of a session's turns", () => {
+  const twoAtWork = () => {
+    svc.s.others = ['s2'];
+    svc.s.turns = ['s1', 's2'].map((session, i) => ({ id: `t_${i + 1}`, session, number: 1, agent: 'claude', state: 'working', asked: '2026-12-23T10:00:00Z', started: '2026-12-23T10:00:00Z', started_seq: 90 + i }));
+  };
+  const end = (id: string, session: string) => svc.push({ kind: 'turn.ended', turn: id, job_session: session, state: 'completed' });
+
+  it('is tried again for the session on screen, though another session has a retry due', async () => {
+    twoAtWork();
+    const r = await open();
+    svc.s.failSessions = ['s1', 's2'];
+    end('t_1', 's1');
+    await pass(100, 100);
+    expect(svc.n('/turns of s1')).toBe(1);
+    svc.s.failSessions = ['s1'];
+    await act(async () => (r.container.querySelector('#sessions button[data-session="s2"]') as HTMLElement).click());
+    await pass(300, 100);
+    expect(r.container.querySelector('#convo')?.getAttribute('data-session')).toBe('s2');
+    svc.s.failSessions = ['s1', 's2'];
+    svc.zero();
+    end('t_2', 's2');
+    await pass(100, 100);
+    expect(svc.n('/turns of s2')).toBe(1);
+    svc.s.failSessions = [];
+    svc.s.turns[1].state = 'completed';
+    await pass(4000);
+    expect(svc.n('/turns of s2')).toBe(2);
+    expect(r.container.querySelector('#convo .tb .tb-state')).toBeNull();
+  });
+
+  it.each([
+    ['and another event waiting for it', 2],
+    ['alone', 1],
+  ])('that comes after the app is gone, %s, reads nothing more', async (_what, events) => {
+    twoAtWork();
+    const r = await open();
+    svc.s.holdSessions = true;
+    svc.s.failSessions = ['s1'];
+    for (let i = 0; i < events; i++) end('t_1', 's1');
+    await pass(100, 100);
+    expect(svc.n('/turns of s1')).toBe(1);
+    r.unmount();
+    svc.release();
+    await pass(10_000);
+    expect(svc.n('/turns of s1')).toBe(1);
+  });
+});
+
+describe('the description a service is known by', () => {
+  const source = () => new LiveDataSource({ baseUrl: BASE, token: 't' });
+
+  it('one read while the version could not be is dropped once a build is known', async () => {
+    svc.s.kinds = OLD_KINDS;
+    svc.s.versionDown = true;
+    const src = source();
+    await src.steers();
+    svc.s.versionDown = false;
+    svc.s.kinds = [...OLD_KINDS, ...NEW_KINDS];
+    expect(await src.tellsLists()).toBe(true);
+    expect(svc.n('/openapi.json')).toBe(2);
+  });
+
+  it('one read by another question, under an older build, is dropped too', async () => {
+    svc.s.kinds = OLD_KINDS;
+    const src = source();
+    await src.steers();
+    svc.s.version = '9.1.0';
+    svc.s.kinds = [...OLD_KINDS, ...NEW_KINDS];
+    expect(await src.tellsLists()).toBe(true);
+  });
+
+  it('is read once on a page load, whichever question comes first', async () => {
+    const a = source();
+    await Promise.all([a.steers(), a.tellsLists(), a.takesSessionAgent()]);
+    expect(svc.n('/openapi.json')).toBe(1);
+    svc.zero();
+    const b = source();
+    await Promise.all([b.tellsLists(), b.steers()]);
+    expect(await b.tellsLists()).toBe(true);
+    expect(svc.n('/openapi.json')).toBe(1);
   });
 });
 

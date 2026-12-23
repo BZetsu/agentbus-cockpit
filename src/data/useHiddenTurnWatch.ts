@@ -17,8 +17,9 @@ const ENDED = new Set(['completed', 'failed', 'canceled']);
 // stream last showed (`known`), so a turn that ends between the stream going
 // off and the first read is counted; with nothing known, the first read only
 // fills the baseline. With `approvals`, nothing else reads the approvals while
-// the stream is off (data/listEvents.ts), so a session whose turn starts to
-// wait for one counts too.
+// the stream is off (data/listEvents.ts), so they are read here at the same
+// pace, and each one not seen before counts. Their first read only fills the
+// baseline.
 export function useHiddenTurnWatch(dataSource: DataSource, active: boolean, known: SessionSummary[] | null = null, approvals = false): void {
   const approvalsRef = useRef(approvals);
   approvalsRef.current = approvals;
@@ -42,8 +43,6 @@ export function useHiddenTurnWatch(dataSource: DataSource, active: boolean, know
           const before = last.get(r.id);
           if (!first && before && r.state && ENDED.has(r.state) && (RUNNING.has(before.state) || r.turns > before.turns)) {
             noteAttention();
-          } else if (!first && approvalsRef.current && before && r.state === 'waiting-for-approval' && before.state !== r.state) {
-            noteAttention();
           }
           if (r.state) last.set(r.id, { state: r.state, turns: r.turns });
         }
@@ -54,8 +53,28 @@ export function useHiddenTurnWatch(dataSource: DataSource, active: boolean, know
         reading = false;
       }
     };
-    read();
-    const id = setInterval(read, HIDDEN_POLL_MS);
+    let seen: Set<string> | null = null;
+    let readingApprovals = false;
+    const readApprovals = async () => {
+      if (readingApprovals || !approvalsRef.current || !dataSource.listApprovals) return;
+      readingApprovals = true;
+      try {
+        const got = await dataSource.listApprovals();
+        if (!alive || !got) return;
+        for (const a of got) if (seen && !seen.has(a.id)) noteAttention();
+        seen = new Set(got.map((a) => a.id));
+      } catch {
+        // The next read tries again.
+      } finally {
+        readingApprovals = false;
+      }
+    };
+    const readBoth = () => {
+      void read();
+      void readApprovals();
+    };
+    readBoth();
+    const id = setInterval(readBoth, HIDDEN_POLL_MS);
     return () => {
       alive = false;
       clearInterval(id);
