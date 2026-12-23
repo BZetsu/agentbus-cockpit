@@ -10,7 +10,7 @@ import { isAgentBusCopy } from '../data/folders';
 import { FOLDER_CHECK_POLL_MS, LiveDataSource } from '../data/LiveDataSource';
 import { buildTurns } from '../data/turns';
 import { CockpitEvent } from '../types';
-import { choose as chooseOpt, click, continuedLine, ev, flush, optionsOf, panelOpen, render, rowSession, selectIn, shownSession, until } from './helpers';
+import { choose as chooseOpt, click, continuedLine, ev, flush, optionsOf, panelOpen, render, rowSession, selectIn, shownSession } from './helpers';
 
 const BASE = 'http://cockpit.test';
 
@@ -2570,16 +2570,20 @@ describe('New session: the machine, then a folder on it', () => {
   });
 
   it('a runner.reported event reads the machines again, once', async () => {
+    vi.useFakeTimers();
     const machines = [...MACHINES];
     const svc = fakeService({ sessions: [row('s1')], events: { s1: oneTurn('s1', 'hi') }, agents: AGENTS, folders: FOLDERS, runners: machines });
     const { r, dialog } = await openDialog(svc);
     expect((await optionsOf(dialog, 'machine')).find((o) => o[0] === 'con_b')).toEqual(['con_b', 'box', true]);
     const lists = () => svc.reqs.filter((q) => q.method === 'GET' && q.path === '/api/v0/runners').length;
+    // The read the stream's start asks for is over first.
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1000)));
     const before = lists();
     // box has come online since the list was read: a new report.
     machines[2] = machine('box', 'con_b', true);
     await svc.send({ id: 'evt_rr', kind: 'runner.reported', time: '2026-11-12T08:01:00Z', session: '', runner: 'con_b' } as CockpitEvent);
-    await until(() => lists() > before, 'the machines read again');
+    // Well before the poll of this service, which tells no kinds, is due.
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1000)));
     await settle();
     expect(lists()).toBe(before + 1);
     expect((await optionsOf(dialog, 'machine')).find((o) => o[0] === 'con_b')).toEqual(['con_b', 'box', false]);

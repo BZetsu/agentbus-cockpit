@@ -11,9 +11,9 @@ export const RUNNERS_PAGE_POLL_MS = 3_000;
 // How often it is read while events say the rest. The service writes no event
 // when a report goes stale on a machine that still asks for work, or when a
 // machine's turns at once change: the Machines page shows those within this.
-// Other pages read it at this pace while a listed machine is offline: the
-// service looks for silent machines now and then, so one that is back between
-// two looks gets neither runner.gone nor runner.back.
+// So do the sign-in dots and the machine picks of the cockpit and the map. It
+// also finds a machine that was silent so briefly that the service wrote
+// neither runner.gone nor runner.back.
 export const RUNNERS_SLOW_MS = 60_000;
 
 const LISTS: readonly ListName[] = ['runners'];
@@ -33,8 +33,10 @@ export interface RunnersState {
 // load (a source without the route) reads nothing. A load may answer the
 // runners alone, or with the machines waiting. page: the Machines page is
 // shown. Coming back to its window reads at once: the person may have run
-// agentbus join in a terminal beside it.
-export function useRunners(load?: () => Promise<RunnerInfo[] | RunnersRead | null>, feed?: ListFeed, page = false): RunnersState {
+// agentbus join in a terminal beside it. shown: something on screen shows what
+// the machines report. While nothing does they are not read, and once something
+// does again they are read at once.
+export function useRunners(load?: () => Promise<RunnerInfo[] | RunnersRead | null>, feed?: ListFeed, page = false, shown = true): RunnersState {
   const [runners, setRunners] = useState<RunnerInfo[] | null | undefined>(load ? undefined : null);
   const [pending, setPending] = useState<PendingMachine[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -60,7 +62,6 @@ export function useRunners(load?: () => Promise<RunnerInfo[] | RunnersRead | nul
     [load]
   );
   const says = !!feed?.machines;
-  const slow = !!feed?.stream && (page || !!runners?.some((r) => !r.online));
   // The Machines page needs more of the service than the other lists do: with
   // one that does not say when a machine asks to join, this list alone is
   // polled there.
@@ -68,10 +69,10 @@ export function useRunners(load?: () => Promise<RunnerInfo[] | RunnersRead | nul
   const reload = useListRead(
     pageFeed,
     page ? PAGE_LISTS : LISTS,
-    read,
+    shown ? read : undefined,
     page ? RUNNERS_PAGE_POLL_MS : RUNNERS_POLL_MS,
     true,
-    slow ? RUNNERS_SLOW_MS : undefined
+    feed?.stream ? RUNNERS_SLOW_MS : undefined
   );
   useEffect(() => {
     if (!page) return;

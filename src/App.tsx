@@ -589,10 +589,11 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
   const costBufferRef = useRef<StreamedCost[]>([]);
 
   // Show a list. One from the stream's snapshot always wins and starts the
-  // buffer over (the stream resends everything after it). A refresh older than
-  // the shown list is ignored.
-  const takeList = (list: SessionList, fromStream: boolean) => {
-    if (fromStream) costBufferRef.current = [];
+  // buffer over (the stream resends everything after it), and so does one that
+  // starts over from a new store. A refresh older than the shown list is
+  // ignored.
+  const takeList = (list: SessionList, startOver: boolean) => {
+    if (startOver) costBufferRef.current = [];
     else if (!isNewerList(listCursorRef.current, list)) return;
     listCursorRef.current = { store: list.store, seq: list.seq };
     const { sessions, buffer } = applyList(list, costBufferRef.current);
@@ -1062,11 +1063,15 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
 
   // Read the session list. A source that streams hands its first list over
   // with the stream's snapshot, so this only runs for later refreshes there.
+  // newStore: the reply may bring another store than the list shown. Only the
+  // poll below may: no stream is there to hand over the new store's list, and
+  // it has one read out at a time, so its reply is never older than the store
+  // shown. Any other read that comes back late from the old store is ignored.
   const readSessions = useCallback(
-    async (wanted: () => boolean) => {
+    async (wanted: () => boolean, newStore = false) => {
       const gen = snapshotGen.current;
       const list: SessionList = dataSource.getSessionList ? await dataSource.getSessionList() : { sessions: await dataSource.getSessions() };
-      if (wanted() && gen === snapshotGen.current) takeList(list, false);
+      if (wanted() && gen === snapshotGen.current) takeList(list, newStore && list.store !== listCursorRef.current?.store);
     },
     [dataSource]
   );
@@ -1087,7 +1092,7 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
   const pollSessions = useCallback(
     async (wanted: () => boolean) => {
       const seen = () => document.visibilityState !== 'hidden';
-      if (seen()) await readSessions(() => wanted() && seen());
+      if (seen()) await readSessions(() => wanted() && seen(), true);
     },
     [readSessions]
   );
@@ -1274,8 +1279,10 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
           : undefined,
     [dataSource]
   );
-  // The runners, with the machines waiting for approval.
-  const runners = useRunners(loadRunners, feed, page === 'machines');
+  // The runners, with the machines waiting for approval. Settings, Apps and
+  // Secrets show nothing of them; the cockpit and the map have the sign-in dots.
+  const runnersShown = !pageShown || page === 'machines' || page === 'map';
+  const runners = useRunners(loadRunners, feed, page === 'machines', runnersShown);
   const firstStep =
     canStart && allSessions
       ? nextStep(savedAgents, dataSource.listSecrets ? secrets : null, allSessions.length, runners.runners)

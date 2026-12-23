@@ -76,6 +76,8 @@ function fakeService() {
     failRunners: false,
     // The sessions listed beside s1.
     others: [] as string[],
+    // Reads of the session list wait until release(), with the list as it was.
+    holdList: false,
     // The event stream alone is down; the version cannot be read.
     eventsDown: false,
     versionDown: false,
@@ -131,13 +133,16 @@ function fakeService() {
       if (s.failSessions.includes(id)) return json({ error: 'busy' }, 500);
       return json({ store: s.store, seq: s.seq, turns: s.turns.filter((t) => t.session === id), next_before: null });
     }
-    if (p === '/sessions')
-      return json({
+    if (p === '/sessions') {
+      const answer = json({
         store: s.store,
         seq: s.seq,
         sessions: ['s1', ...s.others].map((id) => ({ id, agent: 'claude', first_agent_id: 'a1', title: `Session ${id}`, started: '2026-12-23T09:00:00Z', last: '2026-12-23T09:00:00Z', open: false, turns: 1, resumable: true, state: s.rowState })),
         next_before: null,
       });
+      if (s.holdList) await new Promise<void>((done) => held.push(done));
+      return answer;
+    }
     if (p === '/runners') return s.failRunners ? json({ error: 'busy' }, 500) : json({ runners: s.runners, pending: s.pending });
     if (p === '/ons') return json({ ons: s.ons });
     if (p === '/approvals') return json({ approvals: s.approvals });
@@ -168,7 +173,7 @@ function fakeService() {
       streams.clear();
     },
     release: () => {
-      s.holdTurns = s.holdSessions = s.holdVersion = false;
+      s.holdTurns = s.holdList = s.holdSessions = s.holdVersion = false;
       held.splice(0).forEach((r) => r());
     },
     zero: () => Object.keys(reads).forEach((k) => delete reads[k]),
@@ -213,8 +218,8 @@ async function pass(ms: number, step = 500) {
 }
 
 // The app, open and settled, with the counts at zero.
-async function open() {
-  const r = await render(<App dataSource={new LiveDataSource({ baseUrl: BASE, token: 't' })} queue={new TurnsClient(BASE, 't')} />);
+async function open(source = new LiveDataSource({ baseUrl: BASE, token: 't' })) {
+  const r = await render(<App dataSource={source} queue={new TurnsClient(BASE, 't')} />);
   for (let i = 0; i < 10; i++) await flush();
   await pass(3000);
   expect(r.container.querySelector('#convo')?.getAttribute('data-session')).toBe('s1');
@@ -792,10 +797,37 @@ describe('the app opened on Machines', () => {
 });
 
 describe('the machines, off the Machines page', () => {
-  it('an idle page reads none in five minutes', async () => {
+  it('idle, the cockpit reads them once a minute, for its sign-in dots', async () => {
     await open();
-    await pass(300_000, 5000);
+    await pass(RUNNERS_SLOW_MS - 10_000);
     expect(svc.n('/runners')).toBe(0);
+    await pass(250_000, 5000);
+    expect(svc.n('/runners')).toBeGreaterThanOrEqual(4);
+    expect(svc.n('/runners')).toBeLessThanOrEqual(5);
+  });
+
+  it('a report that goes stale on an online machine takes the signed-in dot away within a minute, with no event', async () => {
+    const r = await open();
+    const dot = () => r.container.querySelector('[aria-label="Claude Code is signed in on a, b"], [title="Claude Code is signed in on a, b"]');
+    expect(dot()).not.toBeNull();
+    const stale = { harnesses: [{ name: 'claude', found: true, login: 'unknown', reason: 'stale' }] };
+    svc.s.runners = [machine('con_a', stale), machine('con_b', stale)];
+    await pass(RUNNERS_SLOW_MS + 1000, 5000);
+    expect(dot()).toBeNull();
+  });
+
+  it.each(['/settings', '/apps', '/secrets'])('on %s, which shows no machine, reads none; back on the cockpit reads them', async (at) => {
+    svc.s.runners = [machine('con_a'), machine('con_b', { online: false })];
+    window.history.replaceState(null, '', at);
+    const r = await render(<App dataSource={new LiveDataSource({ baseUrl: BASE, token: 't' })} queue={new TurnsClient(BASE, 't')} />);
+    await pass(5000);
+    expect(r.container.querySelector('#convo')).toBeNull();
+    await pass(180_000, 5000);
+    expect(svc.n('/runners')).toBe(0);
+    window.history.replaceState(null, '', '/');
+    act(() => void window.dispatchEvent(new PopStateEvent('popstate')));
+    await pass(1000);
+    expect(svc.n('/runners')).toBeGreaterThanOrEqual(1);
   });
 
   it('runner.back reads them at once', async () => {
@@ -806,24 +838,70 @@ describe('the machines, off the Machines page', () => {
     expect(svc.n('/runners')).toBe(1);
   });
 
-  it.each([
-    ['names runner.back, which a short silence may not get', [...OLD_KINDS, ...NEW_KINDS]],
-    ['does not name it', NO_PAGE_KINDS],
-  ])('with a service that %s: a turn that starts reads none; runner.gone reads them once, then once a minute until it is back', async (_what, kinds) => {
-    svc.s.kinds = kinds;
+  it('a turn that starts reads none; runner.gone reads them once; one back with no event shows within a minute', async () => {
     await open();
     svc.push({ kind: 'turn.taken', turn: 't_2', job_session: 's1' });
     await pass(1000);
     expect(svc.n('/runners')).toBe(0);
-    svc.s.runners = [machine('con_a'), machine('con_b', { online: false })];
     svc.push({ kind: 'runner.gone', runner: 'con_b' });
     await pass(1000);
     expect(svc.n('/runners')).toBe(1);
-    svc.s.runners = [machine('con_a'), machine('con_b')];
     await pass(RUNNERS_SLOW_MS + 1000, 5000);
     expect(svc.n('/runners')).toBe(2);
-    await pass(180_000, 5000);
-    expect(svc.n('/runners')).toBe(2);
+  });
+});
+
+describe('the session list, when control is replaced while the stream is down', () => {
+  const listed = (r: Rendered) => [...r.container.querySelectorAll('#sessions [data-session]')].map((b) => b.getAttribute('data-session')).sort();
+  const replace = () => {
+    svc.s.eventsDown = true;
+    svc.s.store = 'st_2';
+    // A new store counts from the start.
+    svc.s.seq = 3;
+    svc.s.others = ['s9'];
+    svc.drop();
+  };
+
+  it("shows the new store's sessions with the stream still down", async () => {
+    const r = await open();
+    replace();
+    await pass(SESSIONS_POLL_MS + 2000);
+    expect(svc.streams.size).toBe(0);
+    expect(listed(r)).toEqual(['s1', 's9']);
+  });
+
+  // A read of the old store that is out when control is replaced.
+  const holdOld = async () => {
+    svc.s.holdList = true;
+    svc.push({ kind: 'run.ended', session: 's1', turn: 't_1' });
+    await pass(1000);
+    expect(svc.n('/sessions')).toBe(1);
+    svc.s.holdList = false;
+    replace();
+  };
+
+  it("a late reply of the old store does not take them away, from a source whose reads overlap", async () => {
+    const source = new LiveDataSource({ baseUrl: BASE, token: 't' });
+    // LiveDataSource sends one read of the list at a time; a new one each time does not.
+    source.getSessionList = () => new LiveDataSource({ baseUrl: BASE, token: 't' }).getSessionList();
+    const r = await open(source);
+    await holdOld();
+    await pass(SESSIONS_POLL_MS + 2000);
+    expect(listed(r)).toEqual(['s1', 's9']);
+    svc.release();
+    await pass(1000);
+    expect(svc.streams.size).toBe(0);
+    expect(listed(r)).toEqual(['s1', 's9']);
+  });
+
+  it("the live source's reads queue: the old reply lands, then the new store's list shows", async () => {
+    const r = await open();
+    await holdOld();
+    await pass(SESSIONS_POLL_MS + 2000);
+    svc.release();
+    await pass(1000);
+    expect(svc.streams.size).toBe(0);
+    expect(listed(r)).toEqual(['s1', 's9']);
   });
 });
 
