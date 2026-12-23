@@ -1,27 +1,32 @@
 // @vitest-environment jsdom
-// The lists of turns, ons and approvals are read when an event says they
-// changed (data/listEvents.ts), never on a timer, against a control whose
-// description names turn.asked, on.registered and on.removed. An older one is
+// The lists of turns, ons, approvals and machines are read when an event says
+// they changed (data/listEvents.ts), against a control whose description names
+// turn.asked, on.registered, on.removed and the runner kinds. An older one is
 // polled, as before. The real live source runs here, on a fake service and a
 // fake clock.
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import recorded from '../../testdata/sessions-v0.jsonl?raw';
-import { App } from '../App';
+import { App, SESSIONS_POLL_MS } from '../App';
+import { RUNNERS_SLOW_MS } from '../components/RunnersList';
 import { TurnsClient } from '../data/jobs';
-import { listsOf, tellsLists } from '../data/listEvents';
+import { listsOf, MACHINE_EVENTS, tellsLists, tellsMachines } from '../data/listEvents';
 import { LiveDataSource } from '../data/LiveDataSource';
 import { resetClock } from '../data/liveStatus';
 import { HIDDEN_POLL_MS } from '../data/useHiddenTurnWatch';
 import { STREAM_HIDDEN_MS } from '../data/useTabShown';
-import { CockpitEvent } from '../types';
+import { CockpitEvent, PendingMachine, RunnerInfo } from '../types';
 import { resetAttention } from '../utils/tabAttention';
 import { flush, render, Rendered, unmountAll } from './helpers';
 
 const BASE = 'http://svc.test';
 const START = Date.parse('2026-12-23T10:00:00Z');
-const NEW_KINDS = ['turn.asked', 'on.registered', 'on.removed'];
+const RUNNER_KINDS = ['runner.enrolled', 'runner.gone', 'runner.reported', 'runner.removed'];
 const OLD_KINDS = ['turn.started', 'turn.ended', 'approval.requested', 'approval.decided'];
+const ALL_TOLD = { lists: true, machines: true };
+const PAGE_KINDS: string[] = Object.values(MACHINE_EVENTS);
+const NEW_KINDS = ['turn.asked', 'on.registered', 'on.removed', ...RUNNER_KINDS, ...PAGE_KINDS];
+const NO_PAGE_KINDS = [...OLD_KINDS, ...NEW_KINDS].filter((k) => !PAGE_KINDS.includes(k));
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -29,6 +34,21 @@ const json = (body: unknown, status = 200) =>
 const describing = (kinds: string[]) => ({
   paths: {},
   components: { schemas: { EventFields: { properties: { kind: { anyOf: [{ enum: kinds }, { pattern: '^x' }] } } } } },
+});
+
+const machine = (id: string, over: Partial<RunnerInfo> = {}): RunnerInfo => ({
+  id,
+  machine: id,
+  name: id.replace('con_', ''),
+  role: 'runner',
+  online: true,
+  last_seen: new Date().toISOString(),
+  reported_at: new Date().toISOString(),
+  capacity: 4,
+  delegated: { at_once: 4, busy: 0, waiting: 0 },
+  labels: [],
+  harnesses: [{ name: 'claude', found: true, version: '2.1.319', login: 'yes' }],
+  ...over,
 });
 
 interface Row {
@@ -50,6 +70,10 @@ function fakeService() {
     kinds: [...OLD_KINDS, ...NEW_KINDS] as string[] | null,
     turns: [{ id: 't_1', session: 's1', number: 1, agent: 'claude', state: 'completed', asked: '2026-12-23T09:00:00Z' }] as Row[],
     approvals: [] as unknown[],
+    // The machines, and those waiting for approval.
+    runners: [machine('con_a'), machine('con_b')],
+    pending: [] as PendingMachine[],
+    failRunners: false,
     // The sessions listed beside s1.
     others: [] as string[],
     // The event stream alone is down; the version cannot be read.
@@ -114,6 +138,7 @@ function fakeService() {
         sessions: ['s1', ...s.others].map((id) => ({ id, agent: 'claude', first_agent_id: 'a1', title: `Session ${id}`, started: '2026-12-23T09:00:00Z', last: '2026-12-23T09:00:00Z', open: false, turns: 1, resumable: true, state: s.rowState })),
         next_before: null,
       });
+    if (p === '/runners') return s.failRunners ? json({ error: 'busy' }, 500) : json({ runners: s.runners, pending: s.pending });
     if (p === '/ons') return json({ ons: s.ons });
     if (p === '/approvals') return json({ approvals: s.approvals });
     if (p === '/agents') return json({ agents: [{ id: 'a1', name: 'Claude', harness: 'claude', access: 'subscription' }] });
@@ -548,7 +573,7 @@ describe('the description a service is known by', () => {
     await src.steers();
     svc.s.versionDown = false;
     svc.s.kinds = [...OLD_KINDS, ...NEW_KINDS];
-    expect(await src.tellsLists()).toBe(true);
+    expect(await src.tellsLists()).toEqual(ALL_TOLD);
     expect(svc.n('/openapi.json')).toBe(2);
   });
 
@@ -558,7 +583,7 @@ describe('the description a service is known by', () => {
     await src.steers();
     svc.s.version = '9.1.0';
     svc.s.kinds = [...OLD_KINDS, ...NEW_KINDS];
-    expect(await src.tellsLists()).toBe(true);
+    expect(await src.tellsLists()).toEqual(ALL_TOLD);
   });
 
   it('is read once on a page load, whichever question comes first', async () => {
@@ -568,26 +593,34 @@ describe('the description a service is known by', () => {
     svc.zero();
     const b = source();
     await Promise.all([b.tellsLists(), b.steers()]);
-    expect(await b.tellsLists()).toBe(true);
+    expect(await b.tellsLists()).toEqual(ALL_TOLD);
     expect(svc.n('/openapi.json')).toBe(1);
   });
 });
 
 describe('the table', () => {
-  it('turn.taken changes the turns and the sent messages, and no control needs to name it', () => {
-    expect(listsOf({ kind: 'turn.taken' } as CockpitEvent)).toEqual(['turns', 'sent']);
+  it('names the events as the service does', () => {
+    expect(PAGE_KINDS).toEqual(['runner.asked', 'runner.declined', 'runner.back']);
+  });
+
+  it('turn.taken changes the turns, the sent messages and the busy counts, and no control needs to name it', () => {
+    expect(listsOf({ kind: 'turn.taken' } as CockpitEvent)).toEqual(['turns', 'sent', 'busy']);
     expect(tellsLists(describing([...OLD_KINDS, ...NEW_KINDS]))).toBe(true);
     expect(tellsLists(describing([...OLD_KINDS, 'turn.taken']))).toBe(false);
+    expect(tellsMachines(describing([...OLD_KINDS, ...NEW_KINDS]))).toBe(true);
+    expect(tellsLists(describing(NO_PAGE_KINDS))).toBe(true);
+    for (const k of PAGE_KINDS) expect(tellsMachines(describing([...OLD_KINDS, ...NEW_KINDS].filter((x) => x !== k))), k).toBe(false);
   });
 });
 
 describe('the app opened on Machines', () => {
-  async function openMachines() {
-    window.history.replaceState(null, '', '/machines');
+  async function openMachines(at = '/machines') {
+    window.history.replaceState(null, '', at);
     const r = await render(<App dataSource={new LiveDataSource({ baseUrl: BASE, token: 't' })} queue={new TurnsClient(BASE, 't')} />);
     await pass(5000);
     expect(r.container.querySelector('#convo')).toBeNull();
     svc.zero();
+    return r;
   }
 
   it('with a service that names the kinds, holds the stream and does not poll', async () => {
@@ -606,6 +639,191 @@ describe('the app opened on Machines', () => {
     expect(svc.streams.size).toBe(0);
     await pass(20_000);
     expect(svc.n('/turns')).toBeGreaterThanOrEqual(9);
+    expect(svc.n('/runners')).toBeGreaterThanOrEqual(6);
+  });
+
+  const machineRow = (r: Rendered, id: string) => r.container.querySelector(`[aria-label="Machines"] tr[data-runner="${id}"]`);
+
+  it('idle, reads the machines only once a minute, for what has no event', async () => {
+    await openMachines();
+    await pass(RUNNERS_SLOW_MS - 10_000);
+    expect(svc.n('/runners')).toBe(0);
+    await pass(250_000, 5000);
+    expect(svc.n('/runners')).toBeGreaterThanOrEqual(4);
+    expect(svc.n('/runners')).toBeLessThanOrEqual(5);
+  });
+
+  it.each([...[...RUNNER_KINDS, ...PAGE_KINDS].map((k) => [k, { runner: 'con_b' }] as const), ...['turn.asked', 'turn.taken', 'turn.ended'].map((k) => [k, { turn: 't_2', job_session: 's1' }] as const)])(
+    '%s reads the machines once, within a second',
+    async (kind, fields) => {
+      await openMachines();
+      svc.push({ kind, ...fields });
+      await pass(1000);
+      expect(svc.n('/runners')).toBe(1);
+      await pass(20_000);
+      expect(svc.n('/runners')).toBe(1);
+    }
+  );
+
+  it.each(PAGE_KINDS)('without %s, polls the machines every 3 s and nothing else; a join request shows', async (kind) => {
+    svc.s.kinds = [...OLD_KINDS, ...NEW_KINDS].filter((k) => k !== kind);
+    const r = await openMachines();
+    expect(svc.streams.size).toBe(1);
+    svc.s.pending = [{ id: 'lgn_1', name: 'vm', labels: [], asked: new Date().toISOString(), expires: new Date(Date.now() + 900_000).toISOString() }];
+    await pass(3500);
+    expect(r.container.querySelector('[data-pending="lgn_1"]')).not.toBeNull();
+    await pass(17_500);
+    expect(svc.n('/runners')).toBeGreaterThanOrEqual(6);
+    expect(svc.n('/runners')).toBeLessThanOrEqual(8);
+    expect(counts()).toEqual({ '/turns': 0, '/ons': 0, '/approvals': 0 });
+  });
+
+  it('a waiting message the running turn took as a note reads the busy and waiting counts', async () => {
+    await openMachines();
+    svc.push({ kind: 'context.added', session: 's1', turn: 't_1', added: [{ kind: 'note', note: 1, message: 'm_1', text: 'x' }] });
+    await pass(1000);
+    expect(svc.n('/runners')).toBe(1);
+  });
+
+  it('a cut stream goes back to polling the machines; with it back, stops', async () => {
+    await openMachines();
+    svc.s.eventsDown = true;
+    svc.drop();
+    await pass(21_000);
+    expect(svc.n('/runners')).toBeGreaterThanOrEqual(6);
+    svc.s.eventsDown = false;
+    await pass(40_000);
+    expect(svc.streams.size).toBe(1);
+    svc.zero();
+    await pass(20_000);
+    expect(svc.n('/runners')).toBe(0);
+  });
+
+  it('a reconnect reads the machines once', async () => {
+    await openMachines();
+    svc.drop();
+    await pass(2500);
+    expect(svc.streams.size).toBe(1);
+    expect(svc.n('/runners')).toBe(1);
+  });
+
+  it('a service that names all but one runner kind is polled', async () => {
+    svc.s.kinds = [...OLD_KINDS, ...NEW_KINDS].filter((k) => k !== 'runner.gone');
+    await openMachines();
+    await pass(21_000);
+    expect(svc.n('/runners')).toBeGreaterThanOrEqual(6);
+  });
+
+  it('a machine that goes silent stays listed, offline; one that comes back shows online with no event', async () => {
+    const r = await openMachines();
+    expect(machineRow(r, 'con_b')!.querySelector('.rn-dot.online')).not.toBeNull();
+    const seen = new Date().toISOString();
+    await pass(70_000, 5000);
+    svc.s.runners = [machine('con_a'), machine('con_b', { online: false, last_seen: seen })];
+    svc.push({ kind: 'runner.gone', runner: 'con_b' });
+    await pass(1000);
+    expect(machineRow(r, 'con_b')!.querySelector('.rn-dot.offline')).not.toBeNull();
+    expect(machineRow(r, 'con_b')!.textContent).toContain('1 min ago');
+    svc.s.runners = [machine('con_a'), machine('con_b')];
+    await pass(RUNNERS_SLOW_MS + 1000, 5000);
+    expect(machineRow(r, 'con_b')!.querySelector('.rn-dot.online')).not.toBeNull();
+  });
+
+  it('a machine that goes silent shows though the first read after its event fails', async () => {
+    const r = await openMachines();
+    svc.s.failRunners = true;
+    svc.push({ kind: 'runner.gone', runner: 'con_b' });
+    await pass(1000);
+    expect(machineRow(r, 'con_b')).not.toBeNull();
+    svc.s.failRunners = false;
+    svc.s.runners = [machine('con_a'), machine('con_b', { online: false })];
+    await pass(5000);
+    expect(machineRow(r, 'con_b')!.querySelector('.rn-dot.offline')).not.toBeNull();
+  });
+
+  it('a machine that asks for work but stopped reporting its CLIs shows so within a minute', async () => {
+    const r = await openMachines();
+    svc.s.runners = [machine('con_a', { harnesses: [{ name: 'claude', found: true, login: 'unknown', reason: 'stale' }] })];
+    await pass(RUNNERS_SLOW_MS + 1000, 5000);
+    expect(r.container.querySelector('.rn-harnesses [data-harness="claude"]')!.textContent).toContain('unknown · stale');
+  });
+
+  it('a machine that asks to join shows within a minute, and at once on coming back to the window', async () => {
+    const r = await openMachines();
+    const ask = (id: string) => ({ id, name: id, labels: [], asked: new Date().toISOString(), expires: new Date(Date.now() + 900_000).toISOString() });
+    svc.s.pending = [ask('lgn_1')];
+    await pass(RUNNERS_SLOW_MS + 1000, 5000);
+    expect(r.container.querySelector('[data-pending="lgn_1"]')).not.toBeNull();
+    svc.s.pending = [ask('lgn_1'), ask('lgn_2')];
+    act(() => void window.dispatchEvent(new Event('focus')));
+    await pass(500);
+    expect(r.container.querySelector('[data-pending="lgn_2"]')).not.toBeNull();
+  });
+
+  // A turn queued in a session made after the last read of the session list.
+  const newSession = () => {
+    svc.s.others = ['s9'];
+    svc.s.turns = [...svc.s.turns, { id: 't_9', session: 's9', number: 1, agent: 'claude', state: 'submitted', asked: '2026-12-23T10:00:00Z' }];
+  };
+  const queued = (r: Rendered) => [...r.container.querySelectorAll('.rn-prompt')].map((x) => x.textContent);
+
+  it('with the stream down, a new session has its title in the queue', async () => {
+    const r = await openMachines('/machines#queue');
+    svc.s.eventsDown = true;
+    svc.drop();
+    newSession();
+    await pass(SESSIONS_POLL_MS + 3000);
+    expect(queued(r)).toEqual(['Session s9']);
+    svc.s.eventsDown = false;
+    await pass(40_000);
+    expect(svc.streams.size).toBe(1);
+    svc.zero();
+    await pass(20_000);
+    expect(svc.n('/sessions')).toBe(0);
+  });
+
+  it('with an older service, which gets no stream here, too', async () => {
+    svc.s.kinds = OLD_KINDS;
+    const r = await openMachines('/machines#queue');
+    newSession();
+    await pass(SESSIONS_POLL_MS + 3000);
+    expect(queued(r)).toEqual(['Session s9']);
+  });
+});
+
+describe('the machines, off the Machines page', () => {
+  it('an idle page reads none in five minutes', async () => {
+    await open();
+    await pass(300_000, 5000);
+    expect(svc.n('/runners')).toBe(0);
+  });
+
+  it('runner.back reads them at once', async () => {
+    svc.s.runners = [machine('con_a'), machine('con_b', { online: false })];
+    await open();
+    svc.push({ kind: MACHINE_EVENTS.back, runner: 'con_b' });
+    await pass(1000);
+    expect(svc.n('/runners')).toBe(1);
+  });
+
+  it.each([
+    ['names runner.back, which a short silence may not get', [...OLD_KINDS, ...NEW_KINDS]],
+    ['does not name it', NO_PAGE_KINDS],
+  ])('with a service that %s: a turn that starts reads none; runner.gone reads them once, then once a minute until it is back', async (_what, kinds) => {
+    svc.s.kinds = kinds;
+    await open();
+    svc.push({ kind: 'turn.taken', turn: 't_2', job_session: 's1' });
+    await pass(1000);
+    expect(svc.n('/runners')).toBe(0);
+    svc.s.runners = [machine('con_a'), machine('con_b', { online: false })];
+    svc.push({ kind: 'runner.gone', runner: 'con_b' });
+    await pass(1000);
+    expect(svc.n('/runners')).toBe(1);
+    svc.s.runners = [machine('con_a'), machine('con_b')];
+    await pass(RUNNERS_SLOW_MS + 1000, 5000);
+    expect(svc.n('/runners')).toBe(2);
+    await pass(180_000, 5000);
+    expect(svc.n('/runners')).toBe(2);
   });
 });
 

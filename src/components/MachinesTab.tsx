@@ -492,8 +492,13 @@ const RunnerDetail: React.FC<{
     <div className="colbody pg-body rn-detail" data-runner={r.id}>
       <div className="tab-sum">
         <b className={r.online ? 'ok' : 'dim'}>{r.online ? STATE.online : STATE.offline}</b>
-        <Sep />
-        last seen {formatAgo(r.last_seen) || 'never'}
+        {/* Online says it was seen in the last minute. */}
+        {!r.online && (
+          <>
+            <Sep />
+            last seen {formatAgo(r.last_seen) || 'never'}
+          </>
+        )}
         {r.reported_at && (
           <>
             <Sep />

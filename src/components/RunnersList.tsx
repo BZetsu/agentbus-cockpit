@@ -1,11 +1,23 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { ListFeed, ListName, useListRead } from '../data/listEvents';
 import { PendingMachine, RunnerInfo, RunnersRead } from '../types';
 
-// How often the list is read again: the online count stays current.
+// How often the list is read from a service whose stream does not say when it
+// changes (data/listEvents.ts), or while that stream is down; and how often
+// while the Machines page is shown, so a machine that runs agentbus join
+// shows up while the person waits to approve it.
 export const RUNNERS_POLL_MS = 30_000;
-// How often while the Machines page is shown, so a machine that
-// runs agentbus join shows up while the person waits to approve it.
 export const RUNNERS_PAGE_POLL_MS = 3_000;
+// How often it is read while events say the rest. The service writes no event
+// when a report goes stale on a machine that still asks for work, or when a
+// machine's turns at once change: the Machines page shows those within this.
+// Other pages read it at this pace while a listed machine is offline: the
+// service looks for silent machines now and then, so one that is back between
+// two looks gets neither runner.gone nor runner.back.
+export const RUNNERS_SLOW_MS = 60_000;
+
+const LISTS: readonly ListName[] = ['runners'];
+const PAGE_LISTS: readonly ListName[] = ['runners', 'busy'];
 
 // What useRunners holds: undefined before the first read, null when the
 // service has no such route, else the list; the machines waiting for
@@ -15,65 +27,56 @@ export interface RunnersState {
   error: string | null;
   pending?: PendingMachine[];
   reload?: () => void;
-  // patch puts one runner's row, read again (GET /api/v0/runners/{id}), in
-  // place of its row; a runner not listed yet is added.
-  patch?: (row: RunnerInfo) => void;
 }
 
-// useRunners reads the runners, and again every RUNNERS_POLL_MS (or every
-// fast ms when given). No load (a source without the route) reads nothing.
-// A load may answer the runners alone, or with the machines waiting.
-export function useRunners(load?: () => Promise<RunnerInfo[] | RunnersRead | null>, fast?: number): RunnersState {
+// useRunners reads the runners, then again when the feed says they changed. No
+// load (a source without the route) reads nothing. A load may answer the
+// runners alone, or with the machines waiting. page: the Machines page is
+// shown. Coming back to its window reads at once: the person may have run
+// agentbus join in a terminal beside it.
+export function useRunners(load?: () => Promise<RunnerInfo[] | RunnersRead | null>, feed?: ListFeed, page = false): RunnersState {
   const [runners, setRunners] = useState<RunnerInfo[] | null | undefined>(load ? undefined : null);
   const [pending, setPending] = useState<PendingMachine[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [tick, setTick] = useState(0);
-  const reload = useCallback(() => setTick((n) => n + 1), []);
-  const patch = useCallback((row: RunnerInfo) => setRunners((cur) => patchRunner(cur, row)), []);
-
   useEffect(() => {
-    if (!load) {
-      setRunners(null);
-      return;
-    }
-    let live = true;
-    const read = () =>
-      load().then(
-        (got) => {
-          if (!live) return;
-          if (got === null || Array.isArray(got)) {
-            setRunners(got);
-            setPending([]);
-          } else {
-            setRunners(got.runners);
-            setPending(got.pending);
-          }
+    if (!load) setRunners(null);
+  }, [load]);
+  const read = useMemo(
+    () =>
+      load &&
+      (async (wanted: () => boolean) => {
+        try {
+          const got = await load();
+          if (!wanted()) return;
+          const alone = got === null || Array.isArray(got);
+          setRunners(alone ? got : got.runners);
+          setPending(alone ? [] : got.pending);
           setError(null);
-        },
-        (e: unknown) => {
-          if (live) setError(e instanceof Error ? e.message : String(e));
+        } catch (e) {
+          if (wanted()) setError(e instanceof Error ? e.message : String(e));
+          throw e;
         }
-      );
-    read();
-    const timer = setInterval(read, fast ?? RUNNERS_POLL_MS);
-    return () => {
-      live = false;
-      clearInterval(timer);
-    };
-  }, [load, fast, tick]);
-  return { runners, error, pending, reload, patch };
-}
-
-// patchRunner puts row in place of its runner's row in list. A row of an
-// older generation (a read that came back late) is an older report, so the
-// list stays as it is.
-export function patchRunner<L extends RunnerInfo[] | null | undefined>(list: L, row: RunnerInfo): L | RunnerInfo[] {
-  if (!list) return list;
-  const i = list.findIndex((r) => r.id === row.id);
-  if (i < 0) return [...list, row];
-  const old = list[i];
-  if (old.generation !== undefined && row.generation !== undefined && row.generation < old.generation) return list;
-  const next = list.slice();
-  next[i] = row;
-  return next;
+      }),
+    [load]
+  );
+  const says = !!feed?.machines;
+  const slow = !!feed?.stream && (page || !!runners?.some((r) => !r.online));
+  // The Machines page needs more of the service than the other lists do: with
+  // one that does not say when a machine asks to join, this list alone is
+  // polled there.
+  const pageFeed = useMemo(() => (feed && page && feed.stream && !says ? { ...feed, polled: true } : feed), [feed, page, says]);
+  const reload = useListRead(
+    pageFeed,
+    page ? PAGE_LISTS : LISTS,
+    read,
+    page ? RUNNERS_PAGE_POLL_MS : RUNNERS_POLL_MS,
+    true,
+    slow ? RUNNERS_SLOW_MS : undefined
+  );
+  useEffect(() => {
+    if (!page) return;
+    window.addEventListener('focus', reload);
+    return () => window.removeEventListener('focus', reload);
+  }, [page, reload]);
+  return { runners, error, pending, reload };
 }

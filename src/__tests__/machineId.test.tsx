@@ -116,20 +116,12 @@ describe('a runner is named by its machine id', () => {
     const s = new LiveDataSource({ baseUrl: BASE, token: 't' });
     const got = await s.readRunners!();
     const id = got!.runners[0].id;
-    await s.getRunner!(id);
     await s.setTurnsAtOnce!(id, 3);
     await s.removeRunner!(id);
     expect(paths).toEqual([
       'GET /api/v0/runners',
-      `GET /api/v0/runners/${BOX.id}`,
       `PUT /api/v0/runners/${BOX.id}/turns-at-once`,
       `POST /api/v0/runners/${BOX.id}/remove`,
     ]);
-  });
-
-  it('an older runner.reported naming a run_ id that answers 404 is read as nothing, quietly', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'No machine by that id.' }), { status: 404 })));
-    const s = new LiveDataSource({ baseUrl: BASE, token: 't' });
-    await expect(s.getRunner!('run_0123456789abcdef')).resolves.toBeNull();
   });
 });

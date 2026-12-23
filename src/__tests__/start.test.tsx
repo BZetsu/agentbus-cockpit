@@ -10,7 +10,7 @@ import { isAgentBusCopy } from '../data/folders';
 import { FOLDER_CHECK_POLL_MS, LiveDataSource } from '../data/LiveDataSource';
 import { buildTurns } from '../data/turns';
 import { CockpitEvent } from '../types';
-import { choose as chooseOpt, click, continuedLine, ev, flush, optionsOf, panelOpen, render, rowSession, selectIn, shownSession } from './helpers';
+import { choose as chooseOpt, click, continuedLine, ev, flush, optionsOf, panelOpen, render, rowSession, selectIn, shownSession, until } from './helpers';
 
 const BASE = 'http://cockpit.test';
 
@@ -141,8 +141,6 @@ function fakeService(opts: {
   folders?: unknown[];
   // GET /runners: the machines, one runner each. Without it, 404.
   runners?: unknown[];
-  // GET /runners/<id>: one runner. Without it, 404.
-  oneRunner?: (id: string) => Response;
   // GET /sessions/<id>. Without it the service answers 404.
   oneSession?: (id: string) => Response;
   // Fields added to a turn's GET /turns row, by turn id.
@@ -172,8 +170,6 @@ function fakeService(opts: {
     if (p === '/api/v0/harnesses') return json({ harnesses: opts.agents ?? [] });
     if (p === '/api/v0/folders' && opts.folders) return json({ folders: opts.folders });
     if (p === '/api/v0/runners' && opts.runners) return json({ runners: opts.runners });
-    const rn = p.match(/^\/api\/v0\/runners\/([^/]+)$/);
-    if (rn && method === 'GET' && opts.oneRunner) return opts.oneRunner(decodeURIComponent(rn[1]));
     if (p === '/api/v0/agents' && method === 'GET') return json({ agents: state.saved });
     if (p === '/api/v0/agents' && method === 'POST') {
       const f = body as Record<string, unknown>;
@@ -2573,25 +2569,19 @@ describe('New session: the machine, then a folder on it', () => {
     r.unmount();
   });
 
-  it('a runner.reported event reads that one runner again and puts its row in place', async () => {
-    const svc = fakeService({
-      sessions: [row('s1')],
-      events: { s1: oneTurn('s1', 'hi') },
-      agents: AGENTS,
-      folders: FOLDERS,
-      runners: MACHINES,
-      // box has come online since the list was read: a new report.
-      oneRunner: (id) => (id === 'con_b' ? json({ ...machine('box', 'con_b', true), generation: 2 }) : json({ error: 'no runner by that id' }, 404)),
-    });
+  it('a runner.reported event reads the machines again, once', async () => {
+    const machines = [...MACHINES];
+    const svc = fakeService({ sessions: [row('s1')], events: { s1: oneTurn('s1', 'hi') }, agents: AGENTS, folders: FOLDERS, runners: machines });
     const { r, dialog } = await openDialog(svc);
     expect((await optionsOf(dialog, 'machine')).find((o) => o[0] === 'con_b')).toEqual(['con_b', 'box', true]);
     const lists = () => svc.reqs.filter((q) => q.method === 'GET' && q.path === '/api/v0/runners').length;
     const before = lists();
+    // box has come online since the list was read: a new report.
+    machines[2] = machine('box', 'con_b', true);
     await svc.send({ id: 'evt_rr', kind: 'runner.reported', time: '2026-11-12T08:01:00Z', session: '', runner: 'con_b' } as CockpitEvent);
+    await until(() => lists() > before, 'the machines read again');
     await settle();
-    expect(svc.reqs.filter((q) => q.method === 'GET' && q.path === '/api/v0/runners/con_b')).toHaveLength(1);
-    // Only that runner is read; the list is not.
-    expect(lists()).toBe(before);
+    expect(lists()).toBe(before + 1);
     expect((await optionsOf(dialog, 'machine')).find((o) => o[0] === 'con_b')).toEqual(['con_b', 'box', false]);
     r.unmount();
   });

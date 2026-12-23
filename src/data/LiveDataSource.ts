@@ -1,6 +1,6 @@
 import { readOutcome, WorkspaceOutcome } from './outcome';
 import { messageOf, MessageState, sentOf, STEER_API, takesSteer } from './steer';
-import { tellsLists } from './listEvents';
+import { tellsLists, tellsMachines, Told } from './listEvents';
 import { sessionAgentBody, takesSessionAgent } from './sessionAgent';
 import { AgentCreate, AgentPackage, packageOf, packagesOf, PackageSummary } from './packages';
 import { opensOwnWorkspace, sessionStartBody } from './sessionStart';
@@ -1218,15 +1218,6 @@ export class LiveDataSource implements DataSource {
     };
   }
 
-  // GET /api/v0/runners/{id}: one runner, as a row of GET /api/v0/runners.
-  // null when the service does not know it (404).
-  async getRunner(id: string): Promise<RunnerInfo | null> {
-    const res = await fetch(`${this.baseUrl}/api/v0/runners/${encodeURIComponent(id)}`, { headers: this.headers() });
-    if (res.status === 404) return null;
-    if (!res.ok) throw new Error(await apiError(res));
-    return (await res.json()) as RunnerInfo;
-  }
-
   // POST /api/v0/runners/pending/{id}/approve, with the code the machine shows.
   async approveMachine(id: string, code: string): Promise<void> {
     const res = await fetch(`${this.baseUrl}/api/v0/runners/pending/${encodeURIComponent(id)}/approve`, {
@@ -1319,16 +1310,17 @@ export class LiveDataSource implements DataSource {
     return takesSessionAgent((await this.describe()).openapi);
   }
 
-  // Whether the stream says every change of the turn list and the ons
+  // Whether the stream says every change of the turn list, the ons and the runners
   // (data/listEvents.ts). The service may have been replaced by another build
   // since its description was read: one not read under the build that answers
   // now is dropped and read again.
-  async tellsLists(): Promise<boolean> {
+  async tellsLists(): Promise<Told> {
     const build = await this.build();
     const held = this.described;
     const was = await held?.catch(() => undefined);
     if (held && this.described === held && was?.build !== build) this.described = undefined;
-    return tellsLists((await this.describe(build)).openapi);
+    const { openapi } = await this.describe(build);
+    return { lists: tellsLists(openapi), machines: tellsMachines(openapi) };
   }
 
   async getVersion(): Promise<VersionInfo> {

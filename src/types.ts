@@ -1,3 +1,4 @@
+import type { Told } from './data/listEvents';
 import type { WorkspaceOutcome } from './data/outcome';
 import type { Compaction, Policy, SettingsInfo, Versioned } from './data/settings';
 import type { FolderInfo } from './data/folders';
@@ -1046,9 +1047,6 @@ export interface DataSource {
   // it shows, refuse it, or remove an offline runner. Each rejects with the
   // API's own words.
   readRunners?(): Promise<RunnersRead | null>;
-  // One runner (GET /api/v0/runners/{id}), read again on its runner.reported
-  // event. null when the service does not know it.
-  getRunner?(id: string): Promise<RunnerInfo | null>;
   approveMachine?(id: string, code: string): Promise<void>;
   refuseMachine?(id: string): Promise<void>;
   removeRunner?(id: string): Promise<void>;
@@ -1072,10 +1070,11 @@ export interface DataSource {
   // Whether POST /api/v0/sessions takes the session's agent (data/sessionAgent.ts),
   // from the same OpenAPI description. App reads it once, beside steers.
   takesSessionAgent?(): Promise<boolean>;
-  // Whether the stream says every change of the turn list and the ons
+  // Whether the stream says every change of the turn list, the ons and the
+  // runners, and what the Machines page needs besides
   // (data/listEvents.ts), from the OpenAPI description of the build that
   // answers now. Asked each time the stream starts or comes back.
-  tellsLists?(): Promise<boolean>;
+  tellsLists?(): Promise<Told>;
   // GET /api/v0/sessions/{id}/messages/{message}: where a message stands
   // (data/steer.ts). null for an answer the cockpit cannot read.
   getMessage?(session: string, message: string): Promise<MessageState | null>;
