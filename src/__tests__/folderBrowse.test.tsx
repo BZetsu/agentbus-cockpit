@@ -377,6 +377,7 @@ describe('Choose a folder', () => {
   });
 
   it('makes nothing while a listing loads: Make and Enter do nothing, and the box and button are greyed out', async () => {
+    vi.useFakeTimers();
     // The real data module behind the dialog: the listing of home by its
     // path (a path part's click) never answers, so it stays loading.
     const urls: string[] = [];

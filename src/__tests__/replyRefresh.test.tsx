@@ -5,13 +5,18 @@
 // be kept: neither one read while the turn was still queued, nor one read
 // after control ended the turn's job but before the runner's record (its
 // model.responded) reached control.
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { DataSource, Turn, TurnText } from '../types';
 import { ev, flushTurns, liveReplay, render, unmountAll, until } from './helpers';
 
+// The clock is the test's: left real, the once-a-second clock of the live
+// lines (useNow) renders again while the turn runs, and a slow run may never
+// catch up with it.
+beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
   unmountAll();
+  vi.useRealTimers();
   document.body.innerHTML = '';
 });
 

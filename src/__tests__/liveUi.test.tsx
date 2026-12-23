@@ -24,7 +24,9 @@ const cut = events.findIndex((e) => e.kind === 'tool.requested' && e.tool_name =
 const q = (r: { container: HTMLElement }, sel: string) => r.container.querySelector(sel);
 const text = (r: { container: HTMLElement }, sel: string) => q(r, sel)?.textContent ?? null;
 
-// The cockpit's clock, set to the recording's: only Date is faked, timers stay real.
+// The cockpit's clock, set to the recording's. Its timers are the test's too:
+// left real, the once-a-second clock of the live lines (useNow) renders again
+// by how fast the machine is, and a slow run may never catch up with it.
 const at = (e: CockpitEvent, plusMs = 0) => vi.setSystemTime(Date.parse(e.time) + plusMs);
 afterEach(() => {
   vi.useRealTimers();
@@ -45,7 +47,7 @@ describe('live status on screen', () => {
   });
 
   it('follows a claude turn from its tools to its reply, in one line that never grows', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.useFakeTimers();
     at(events[cut - 1], 1500);
     const { source, push } = liveReplay(events.slice(0, cut));
     const r = await render(<App dataSource={source} />);

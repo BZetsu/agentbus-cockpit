@@ -1539,6 +1539,7 @@ describe('Review of several folders', () => {
   });
 
   it('from the click until the outcome is known the panel says "Applying…", even when a read already shows nothing to apply', async () => {
+    vi.useFakeTimers();
     const apply = vi.fn(async () => ({ state: 'queued', event: 'ev_a' }) as ApplyState);
     // The outcome stays queued: the apply has not been recorded yet.
     const readOutcome = vi.fn(async (): Promise<WorkspaceOutcome> => ({ state: 'queued' }));
