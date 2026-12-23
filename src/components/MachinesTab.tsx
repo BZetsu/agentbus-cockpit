@@ -2,6 +2,8 @@ import { CommandsTable } from './CommandLine';
 import { commandEnded } from '../data/commands';
 import { ApiCommand, ApiTurn } from '../data/jobs';
 import { turnAtWork } from '../data/turnState';
+import { waitOf, waitWord } from '../data/waitWord';
+import { useNow } from '../utils/useNow';
 import type { WorkspaceOutcome } from '../data/outcome';
 import React, { useEffect, useState } from 'react';
 import { CloseState, PendingMachine, RunnerInfo, WorkspaceRow } from '../types';
@@ -651,6 +653,7 @@ const RunnerDetail: React.FC<{
 // Queue is the turns still waiting for a runner, and those running now: two
 // groups, each under its heading.
 const Queue: React.FC<{ queue?: { turns: ApiTurn[]; error: string | null; titleOf?: (session: string) => string | undefined } }> = ({ queue }) => {
+  const now = useNow(!!queue?.turns.some((t) => t.state === 'submitted' && t.not_before));
   if (!queue) return <p className="empty rn-queue-all">This service keeps no queue.</p>;
   const waiting = queue.turns.filter((t) => t.state === 'submitted');
   const running = queue.turns.filter((t) => turnAtWork(t.state));
@@ -686,7 +689,7 @@ const Queue: React.FC<{ queue?: { turns: ApiTurn[]; error: string | null; titleO
               <tr key={t.id} data-turn={t.id}>
                 <td>{what(t)}</td>
                 <td className="dim">
-                  {t.ahead ? `${plural(t.ahead, 'earlier turn')} of its session` : 'for a free runner'}
+                  {waitWord(waitOf(t), now) ?? (t.ahead ? `${plural(t.ahead, 'earlier turn')} of its session` : 'for a free runner')}
                 </td>
                 <td className="t">{formatAgo(t.asked) || '—'}</td>
               </tr>

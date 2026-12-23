@@ -47,6 +47,9 @@ export interface ApiTurn {
   state: QueueState;
   // For a queued turn: how many of its session's turns are before it.
   ahead?: number;
+  // For a queued turn: no runner takes it before this time. Absent when it
+  // may start at once, and from a service that does not send it.
+  not_before?: string;
   stopped?: boolean;
   // True when a Discard dropped this turn's file changes, from the record.
   discarded?: boolean;

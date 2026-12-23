@@ -11,6 +11,7 @@ import { SessionSummary } from '../types';
 import { ApiTurn } from './jobs';
 import { sessionAgent } from './sessionAgent';
 import { clip } from '../utils/format';
+import { TurnWait, waitOf, waitWord } from './waitWord';
 import { stateWord, turnAtWork, turnState, TurnState } from './turnState';
 
 // The harness of the no-model agent that runs a command (run_command).
@@ -39,6 +40,8 @@ export interface TreeNode {
   // When what it does now started (ms): its turn's start, or when a queued
   // turn was asked. Absent when the turn list does not say.
   sinceMs?: number;
+  // The queued turn it waits for, when submitted: it may have a start time.
+  wait?: TurnWait;
   // Its queued and running turns, as the turn list has them: what Stop stops.
   turns: string[];
   // When nothing is under way: how its latest turn ended, from the turn list
@@ -64,9 +67,11 @@ export function isCommand(s: Pick<SessionSummary, 'agent' | 'first_agent'>): boo
   return (s.first_agent || s.agent) === SHELL;
 }
 
-function own(s: SessionSummary, turns: ApiTurn[]): Pick<TreeNode, 'doing' | 'sinceMs' | 'turns' | 'ended'> {
+function own(s: SessionSummary, turns: ApiTurn[]): Pick<TreeNode, 'doing' | 'sinceMs' | 'turns' | 'ended' | 'wait'> {
   const atWork = turns.find((t) => turnAtWork(turnState(t.state)));
-  const queued = turns.find((t) => turnState(t.state) === 'submitted');
+  // Its next turn: one that may start now runs before one with a start time.
+  const allQueued = turns.filter((t) => turnState(t.state) === 'submitted');
+  const queued = allQueued.find((t) => !t.not_before) ?? allQueued[0];
   const stop = turns.filter((t) => turnAtWork(turnState(t.state)) || turnState(t.state) === 'submitted').map((t) => t.id);
   const at = (v?: string) => {
     const ms = v ? Date.parse(v) : NaN;
@@ -76,7 +81,7 @@ function own(s: SessionSummary, turns: ApiTurn[]): Pick<TreeNode, 'doing' | 'sin
     const st = turnState(atWork.state) as TurnState;
     return { doing: st === 'waiting-for-approval' ? st : 'working', sinceMs: at(atWork.started), turns: stop };
   }
-  if (queued) return { doing: 'submitted', sinceMs: at(queued.asked), turns: stop };
+  if (queued) return { doing: 'submitted', sinceMs: at(queued.asked), turns: stop, wait: waitOf(queued) };
   // The turn list holds the session's latest turn, and it is over.
   const newest = Math.max(0, ...turns.map((t) => t.number ?? 0));
   if (newest > 0 && newest >= (s.turns ?? 0)) {
@@ -168,11 +173,12 @@ const TONE: Record<TurnState, Tone> = {
 
 // A node's state as its word (words.ts STATE, the one word table) and its
 // dot's colour (toneOf). A node whose own turn is done while its asks run
-// waits: grey, "waiting on N".
-export function doingLook(n: Pick<TreeNode, 'doing' | 'running' | 'row' | 'ended'>): { word: string; cls: Tone } {
+// waits: grey, "waiting on N". A queued turn with its start time ahead of now
+// says that time (waitWord.ts).
+export function doingLook(n: Pick<TreeNode, 'doing' | 'running' | 'row' | 'ended' | 'wait'>, now: number): { word: string; cls: Tone } {
   if (n.doing === 'waiting') return { word: `waiting on ${n.running}`, cls: 'dim' };
   const st: TurnState = n.doing === 'done' ? endedState(n) : n.doing;
-  return { word: stateWord(st), cls: toneOf(st) };
+  return { word: (n.doing === 'submitted' && n.wait && waitWord(n.wait, now)) || stateWord(st), cls: toneOf(st) };
 }
 
 // The count of a node's asks under way, the same words in the list and on

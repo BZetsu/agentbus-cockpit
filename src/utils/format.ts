@@ -1,6 +1,7 @@
 import { TurnState, Usage, VersionInfo } from '../types';
 import { STATE, TOOL_STATE } from '../words';
 import { stateTone, stateWordOf } from '../data/turnState';
+import { TurnWait, waitWord } from '../data/waitWord';
 
 // Colour only for status: a failed turn is red, a completed one green, one
 // that waits on a person amber.
@@ -10,8 +11,10 @@ export function stateClass(state: TurnState): string {
 
 // How a turn's state reads, in the one lowercase word of each state
 // (words.ts STATE): a stopped turn as canceled, a completed turn by its
-// outcome, when it has one.
-export function stateLabel(turn: { state: TurnState; outcome?: string; stopped?: boolean }): string {
+// outcome, when it has one, and a dropped continue by why it was dropped.
+export function stateLabel(turn: TurnWait & { state: TurnState; outcome?: string; stopped?: boolean }): string {
+  const wait = waitWord(turn, Date.now());
+  if (wait) return wait;
   if (turn.stopped) return STATE.canceled;
   if (turn.state === 'completed') return turn.outcome ? stateWordOf(turn.outcome) : STATE.completed;
   return stateWordOf(turn.state);

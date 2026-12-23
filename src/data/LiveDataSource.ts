@@ -151,6 +151,7 @@ function turnRow(t: ApiTurn, n: number): Turn {
     folder: t.folder || undefined,
     folderRef: t.folder_ref || undefined,
     origin: turnOrigin(t.origin),
+    retry: t.origin?.kind === 'retry' || undefined,
     state: t.state,
     error: turnError((t as { error?: unknown }).error),
     exitCode: typeof t.exit_code === 'number' ? t.exit_code : undefined,

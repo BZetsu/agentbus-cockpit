@@ -73,7 +73,7 @@ export const MapPage: React.FC<MapPageProps> = ({ tree, agents, archived, onOpen
   // it was last active), and its cost. A root that asked others also shows
   // the cost of its whole tree.
   const line = (n: TreeNode, root: boolean) => {
-    const look = doingLook(n);
+    const look = doingLook(n, now);
     const time = n.live && n.sinceMs !== undefined ? formatElapsed(now - n.sinceMs) : formatAgo(n.row.last, now);
     const t = nodeTitle(n.row, agents);
     const all = root && n.children.length > 0 ? treeCost(n) : undefined;

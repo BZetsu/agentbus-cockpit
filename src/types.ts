@@ -131,8 +131,12 @@ export interface Turn {
   // for, and the prompt is that result. kind asked: another session's turn
   // asked for this one. Absent for a turn the person started.
   origin?: TurnOrigin;
+  // AgentBus queued it to go on with a turn whose vendor could not be reached
+  // (origin kind retry).
+  retry?: boolean;
   state: TurnState;
-  // Why the turn failed, in the service's own words, when it says.
+  // Why the turn failed, or why a continue was dropped, in the service's own
+  // words, when it says.
   error?: string;
   // A turn of the shell agent (a "!" line), once it ended: its exit code,
   // how many bytes it wrote (from the list), and the end of what it wrote

@@ -18,6 +18,7 @@ import { CommandLine } from './CommandLine';
 import { ApiCommand } from '../data/jobs';
 import { ShellEntry } from './ShellEntry';
 import { Button, KindPill } from './Controls';
+import { waitWord } from '../data/waitWord';
 import { stateTone, stateWord, turnAtWork, turnState, TurnState } from '../data/turnState';
 import { deliveredResult, isReplyCard } from '../data/replies';
 import { Notice } from './Notice';
@@ -392,6 +393,10 @@ export interface Pending {
   steer?: string;
   deliveredTo?: string;
   ahead?: number;
+  // From the record: when it may start, and whether AgentBus queued it to go
+  // on with a turn whose vendor could not be reached (data/waitWord.ts).
+  notBefore?: string;
+  retry?: boolean;
   // When the service answered queued, on the steady local clock (steadyNow).
   queuedAt?: number;
   // The turn's id, once the service answered.
@@ -468,6 +473,8 @@ export interface QueuedRow {
   key?: string;
   agent?: string;
   ahead?: number;
+  notBefore?: string;
+  retry?: boolean;
   prompt?: string;
   // Asked by AgentBus (a delivered result) or another agent, not the person:
   // it shows in the queue, and the person may not edit or cancel it.
@@ -1113,6 +1120,8 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
       turnsAtSend: turnCount,
       state: 'submitted',
       ahead: q.ahead,
+      notBefore: q.notBefore,
+      retry: q.retry,
       turn: q.id,
       agent: q.agent,
       fromRecord: true,
@@ -1121,7 +1130,7 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
       cancelError: recordUi[q.id]?.cancelError,
     });
   }
-  const aheadOf = new Map((queuedTurns ?? []).map((q) => [q.id, q.ahead]));
+  const queuedById = new Map((queuedTurns ?? []).map((q) => [q.id, q]));
   // A message the browser marked failed (the service took it but its answer
   // did not come back) that the record lists as queued by its key is that
   // queued turn: it shows as queued, with the turn's id and place in line,
@@ -1133,13 +1142,14 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
   // does not list yet (just sent, or failed) goes at the end.
   const asOwn = (p: Pending): Pending => {
     const q = p.state === 'failed' && !p.turn ? queuedByKey.get(p.key) : undefined;
-    if (q && !session.turnsList.some((t) => t.id === q.id)) return { ...p, state: 'submitted', turn: q.id, ahead: q.ahead, error: undefined, queuedAt: undefined };
-    return p.state === 'submitted' && p.turn && aheadOf.has(p.turn) ? { ...p, ahead: aheadOf.get(p.turn) } : p;
+    if (q && !session.turnsList.some((t) => t.id === q.id)) return { ...p, state: 'submitted', turn: q.id, ahead: q.ahead, notBefore: q.notBefore, retry: q.retry, error: undefined, queuedAt: undefined };
+    const listed = p.state === 'submitted' && p.turn ? queuedById.get(p.turn) : undefined;
+    return listed ? { ...p, ahead: listed.ahead, notBefore: listed.notBefore, retry: listed.retry } : p;
   };
   const ownByTurn = new Map<string, Pending>();
   for (const p of pending) {
     const m = asOwn(p);
-    if (m.turn && aheadOf.has(m.turn)) ownByTurn.set(m.turn, m);
+    if (m.turn && queuedById.has(m.turn)) ownByTurn.set(m.turn, m);
     else if (p.state !== 'failed' || !p.turn) {
       const q = (queuedTurns ?? []).find((x) => x.key && x.key === p.key);
       if (q) ownByTurn.set(q.id, m);
@@ -1195,7 +1205,7 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
     anyRunning ||
       (waits ?? []).length > 0 ||
       (agentCommands ?? []).some((c) => c.state === 'working') ||
-      shownPending.some((p) => p.state === 'submitted' && !p.ahead)
+      shownPending.some((p) => p.state === 'submitted' && (!p.ahead || p.notBefore))
   );
 
   const lastTurn = session.turnsList[session.turnsList.length - 1];
@@ -1544,6 +1554,8 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
               ? STATE.sending
               : p.state === 'pending'
                 ? 'sent to the running turn'
+              : waitWord(p, now)
+                ? waitWord(p, now)
               : p.state === 'submitted' && notSteeredLine(p.steer, ownHarness)
                 ? `${STATE.submitted} · ${notSteeredLine(p.steer, ownHarness)}`
               : p.state === 'submitted'
@@ -1728,13 +1740,20 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
           )}
           {session.turnsList.map((turn, ti) => {
             // A turn stopped before it started (a Cancel or an Edit of a
-            // queued message) shows nothing; what follows it still shows.
+            // queued message) shows nothing; what follows it still shows. A
+            // continue AgentBus dropped says why, in one quiet line.
             // Whatever follows a turn renders the same, whatever the turn
             // looks like. It stays out of TurnBlock, which renders the turn
             // alone, so typing in the box never renders a turn again.
             if (neverStarted(turn)) {
+              const dropped = waitWord(turn, now);
               return (
                 <React.Fragment key={turn.id}>
+                  {dropped && (
+                    <div className="note" data-dropped={turn.id}>
+                      {dropped}
+                    </div>
+                  )}
                   {placed.get(ti)?.map((r) => <ShellEntry key={r.id} run={r} />)}
                   {(agentCommands ?? []).filter((c) => c.turn === turn.id).map((c) => (
                     <CommandLine key={c.id} c={c} onStop={onStopCommand} />
@@ -1812,7 +1831,7 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
           <div className="waiting-on" role="group" aria-label="Waiting on">
             <div className="sub-h first">Waiting on</div>
             {(waits ?? []).map((n) => {
-              const look = doingLook(n);
+              const look = doingLook(n, now);
               const stop = turnsBelow(n);
               const title = n.row.title || n.id;
               // The kind pill names the session's agent on hover (Builder).

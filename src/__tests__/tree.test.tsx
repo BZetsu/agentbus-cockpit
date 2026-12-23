@@ -210,7 +210,7 @@ describe('a session whose newest turn failed', () => {
   it('reads as failed, not working, and is not counted as running', () => {
     expect(t.node('f')!.live).toBe(false);
     expect(t.node('p')!.running).toBe(0);
-    expect(doingLook(t.node('f')!)).toEqual({ word: 'failed', cls: 'bad' });
+    expect(doingLook(t.node('f')!, 0)).toEqual({ word: 'failed', cls: 'bad' });
   });
 
   it('shows failed in the Sessions list', async () => {
