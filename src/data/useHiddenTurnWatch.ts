@@ -16,8 +16,12 @@ const ENDED = new Set(['completed', 'failed', 'canceled']);
 // turn that began and ended between two reads). The baseline is what the
 // stream last showed (`known`), so a turn that ends between the stream going
 // off and the first read is counted; with nothing known, the first read only
-// fills the baseline.
-export function useHiddenTurnWatch(dataSource: DataSource, active: boolean, known: SessionSummary[] | null = null): void {
+// fills the baseline. With `approvals`, nothing else reads the approvals while
+// the stream is off (data/listEvents.ts), so a session whose turn starts to
+// wait for one counts too.
+export function useHiddenTurnWatch(dataSource: DataSource, active: boolean, known: SessionSummary[] | null = null, approvals = false): void {
+  const approvalsRef = useRef(approvals);
+  approvalsRef.current = approvals;
   const knownRef = useRef(known);
   knownRef.current = known;
   useEffect(() => {
@@ -37,6 +41,8 @@ export function useHiddenTurnWatch(dataSource: DataSource, active: boolean, know
         for (const r of rows) {
           const before = last.get(r.id);
           if (!first && before && r.state && ENDED.has(r.state) && (RUNNING.has(before.state) || r.turns > before.turns)) {
+            noteAttention();
+          } else if (!first && approvalsRef.current && before && r.state === 'waiting-for-approval' && before.state !== r.state) {
             noteAttention();
           }
           if (r.state) last.set(r.id, { state: r.state, turns: r.turns });

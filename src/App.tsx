@@ -39,6 +39,7 @@ import { turnAtWork, turnOver } from './data/turnState';
 import { refreshNow } from './utils/useNow';
 import { versionLabel } from './utils/format';
 import { QueueSource } from './data/jobs';
+import { useListFeed } from './data/listEvents';
 import { useQueue } from './data/useJobs';
 import { useCommands } from './data/commands';
 import { addRun } from './data/shell';
@@ -130,10 +131,16 @@ function useServiceSays(source: DataSource, ask: 'steers' | 'takesSessionAgent' 
   return yes;
 }
 
+// How soon a queued turn's text is asked for again after a failed read.
+const QUEUED_TEXT_RETRY_MS = 2000;
+
 // The longest wait before the sessions are fetched again after an event.
 export const LIST_REFRESH_MS = 500;
 
-// How often a running turn of the shown session is read, to see it end.
+// How often a running turn of the shown session is read, to see it end, from
+// a service whose stream does not say when the lists change
+// (data/listEvents.ts). Also how soon a failed read of the turns is tried
+// again while one of them runs.
 export const TURN_END_POLL_MS = 2000;
 
 // onSubscription says the turn event e ends ran on a subscription, as its
@@ -217,11 +224,37 @@ function agentNamed(keys: unknown, id: string): boolean {
   return Array.isArray(keys) && keys.some((k) => k === id || (typeof k === 'string' && k.startsWith(`${id}.`)));
 }
 
-// Whether a streamed event changes the turn list of `session`.
+// Kinds that change a session's row beside those: its latest turn's state, its
+// agent, its workspace. The rows are read again within LIST_REFRESH_MS. A
+// call's cost and tokens, and the time of the latest event, are added to the
+// row from the event itself, so a running turn's calls read nothing.
+const ROW_KINDS = new Set([
+  'turn.asked',
+  'turn.taken',
+  'turn.ended',
+  'approval.requested',
+  'approval.decided',
+  'session.created',
+  'session.agent',
+  'session.archived',
+  'session.status_changed',
+  'workspace.created',
+]);
+
+// The session control gave the turn's job, on an event of the job itself
+// (turn.taken, turn.ended), which carries no session of its own.
+function jobSession(event: CockpitEvent): string | undefined {
+  const job = event.kind === 'turn.taken' || event.kind === 'turn.ended' ? event.job_session : undefined;
+  return typeof job === 'string' && job ? job : undefined;
+}
+
+// Whether a streamed event changes the turn list of `session`. A turn a runner
+// has taken is in it, working, before its turn.started.
 function changesTurns(event: CockpitEvent, session: string): boolean {
   if (event.kind === 'events.dropped') {
     return event.all_sessions === true || (Array.isArray(event.sessions) && (event.sessions as unknown[]).includes(session));
   }
+  if (event.kind === 'turn.taken' || event.kind === 'turn.ended') return (jobSession(event) ?? event.session) === session;
   return event.session === session && TURN_LIST_KINDS.has(event.kind);
 }
 
@@ -230,9 +263,9 @@ function changesTurns(event: CockpitEvent, session: string): boolean {
 // session control gave the turn's job. One without job_session is of the
 // shown session when its turn is among the shown turns.
 function eventSession(event: CockpitEvent, shown: Shown | null): string | undefined {
+  const job = jobSession(event);
+  if (job) return job;
   if (event.kind !== 'turn.ended') return event.session;
-  const job = (event as { job_session?: unknown }).job_session;
-  if (typeof job === 'string' && job) return job;
   if (event.session) return event.session;
   if (shown && event.turn && shown.session.turnsList.some((t) => t.id === event.turn)) return shown.session.id;
   return undefined;
@@ -296,13 +329,14 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
   const [dataSource] = useState<DataSource>(
     () => propDataSource || new ReplayDataSource(rawSessionsJsonl)
   );
-  // The turn list, read again every few seconds while the service keeps a queue.
-  const queueView = useQueue(queue);
+  // Says when the turns, the ons, the approvals and the sent messages changed,
+  // from the one stream (subscribe, below).
+  const feed = useListFeed(dataSource);
+  // The turn list, read again when the feed says so.
+  const queueView = useQueue(queue, feed);
   // The commands agents handed to AgentBus, found through their ons.
   const commands = useCommands(queue, queueView?.ons);
   const refreshQueue = queueView?.refresh;
-  const refreshQueueRef = useRef(refreshQueue);
-  refreshQueueRef.current = refreshQueue;
   // A runner.reported event reads that one runner again (set below, once the
   // runners are read).
   const runnerReportedRef = useRef<(id: string) => void>(() => undefined);
@@ -474,16 +508,23 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
     return { ask };
   };
   const taskOfWorkspace = useMemo(() => workspaceTasks(allSessions ?? []), [allSessions]);
-  // The shown session's queued turns, from the turn list already read every
-  // POLL_MS (queued ones come first): whoever asked for them. The list carries
+  // The shown session's queued turns, from the turn list already read
+  // (queued ones come first): whoever asked for them. The list carries
   // no prompt, so each turn's text is read once, as any turn's text is.
   const [queuedTexts, setQueuedTexts] = useState<Record<string, string>>({});
   const queuedAsked = (queueView && shownId ? queueView.ofSession(shownId) : []).filter((t) => t.state === 'submitted');
   const queuedIds = queuedAsked.map((t) => t.id).join(',');
   const queuedRead = useRef<Set<string>>(new Set());
-  // The effect also runs on every refresh of the queue (queueView is new on
-  // each poll), so a read that failed is tried again on the next one; a read
-  // that worked is kept and not asked for twice.
+  // A read that failed is tried again QUEUED_TEXT_RETRY_MS later; one that
+  // worked is kept and not asked for twice.
+  const [textRetry, setTextRetry] = useState(0);
+  const textTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (textTimer.current) clearTimeout(textTimer.current);
+    },
+    []
+  );
   useEffect(() => {
     if (!dataSource.getTurnText || !shownId || queuedIds === '') return;
     for (const id of queuedIds.split(',')) {
@@ -491,10 +532,16 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
       queuedRead.current.add(id);
       dataSource.getTurnText(shownId, id).then(
         (t) => setQueuedTexts((m) => ({ ...m, [id]: t.prompt })),
-        () => queuedRead.current.delete(id)
+        () => {
+          queuedRead.current.delete(id);
+          textTimer.current ??= setTimeout(() => {
+            textTimer.current = null;
+            setTextRetry((n) => n + 1);
+          }, QUEUED_TEXT_RETRY_MS);
+        }
       );
     }
-  }, [dataSource, shownId, queuedIds, queueView]);
+  }, [dataSource, shownId, queuedIds, textRetry]);
   const queuedRows: QueuedRow[] | undefined = queueView
     ? queuedAsked.map((t) => ({ id: t.id, key: t.idempotency_key, agent: t.agent_id ?? t.agent, ahead: t.ahead, notBefore: t.not_before, retry: t.origin?.kind === 'retry', prompt: queuedTexts[t.id], byOthers: !!t.origin }))
     : undefined;
@@ -628,6 +675,14 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
     [loadTexts]
   );
 
+  // The next try of a failed read of the turns.
+  const turnsRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (turnsRetry.current) clearTimeout(turnsRetry.current);
+    },
+    []
+  );
   // One read of the shown session's turns at a time: the newest page again
   // (a refresh), or the next older page (the person scrolled up). Asks that
   // come while one runs wait for it, so neither read overwrites the other's
@@ -659,8 +714,8 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
         }
         const texts = await loadTexts(sessionId, list.turns);
         // A turn settling (running -> finished/failed/stopped) is discovered
-        // through several paths -- a streamed event, the end poll, or an
-        // events.dropped refresh -- and the job's end has no event of its own.
+        // through several paths -- a streamed event (turn.ended says its job
+        // ended), the end poll of an older service, or an events.dropped refresh.
         // Whichever path re-read the list, bump the revision of each loaded
         // turn whose state changed, here at the one place the list is re-read,
         // so the Changes and Context tabs follow every path and a settled turn
@@ -689,7 +744,17 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
             : s
         );
       })
-      .catch((err) => console.warn(older ? 'Reading older turns failed:' : 'Reading the turns again failed:', err))
+      .catch((err) => {
+        console.warn(older ? 'Reading older turns failed:' : 'Reading the turns again failed:', err);
+        // The event that asked for this read may be the last one of a turn
+        // that still reads running: try again.
+        if (older || turnsRetry.current) return;
+        turnsRetry.current = setTimeout(() => {
+          turnsRetry.current = null;
+          const s = shownRef.current;
+          if (s?.session.id === sessionId && s.session.turnsList.some((t) => turnAtWork(t.state))) refreshTurns.current(sessionId);
+        }, TURN_END_POLL_MS);
+      })
       .finally(() => {
         older?.();
         const st = reads.get(sessionId);
@@ -711,15 +776,15 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
     []
   );
 
-  // A turn reads running until its job has ended, a moment after its last
-  // event (run.ended). No event says the job ended, so the stream never
-  // asks for the list again. While the shown session has a running turn,
-  // read each such turn alone every TURN_END_POLL_MS, and read the list once
-  // one has ended.
+  // A turn reads running until its job has ended, a moment after its run's
+  // last event (run.ended). turn.ended says so, and reads the list again
+  // (changesTurns). With a service whose stream does not say when the lists
+  // change, each running turn of the shown session is read alone every
+  // TURN_END_POLL_MS, and the list once one has ended.
   const shownSession = shown?.session.id;
   const runningTurns = shown ? shown.session.turnsList.filter((t) => turnAtWork(t.state)).map((t) => t.id).join(',') : '';
   useEffect(() => {
-    if (!shownSession || runningTurns === '' || !dataSource.queuedTurn || !dataSource.subscribe) return;
+    if (feed.live || !shownSession || runningTurns === '' || !dataSource.queuedTurn || !dataSource.subscribe) return;
     let active = true;
     let reading = false;
     const check = async () => {
@@ -746,7 +811,7 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
       active = false;
       clearInterval(id);
     };
-  }, [dataSource, shownSession, runningTurns]);
+  }, [dataSource, shownSession, runningTurns, feed.live]);
 
   // The latest turn of each session with its events, from the stream, for the
   // live status on the session cards and in the chat. Only a source that
@@ -800,22 +865,28 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
   const tabShown = useTabShown();
   // Once the tab has let its stream go, a turn that ends is seen by reading
   // the session list now and then, so the tab title can still count it.
-  useHiddenTurnWatch(dataSource, !tabShown, allSessions);
+  useHiddenTurnWatch(dataSource, !tabShown, allSessions, feed.live);
   // Whether the live stream is up, for the AgentBus card's dot. Undefined
   // before it first says, and for a source that does not stream.
   const [streamUp, setStreamUp] = useState<boolean | undefined>(undefined);
   const pageShown = ownPageShown(page, dataSource);
   // Settings keeps the stream: a settings.changed on it reads the tab again.
-  // The map keeps it too: its nodes come and go with the sessions.
-  const streamOn = tabShown && (!pageShown || page === 'settings' || page === 'map');
+  // The map keeps it too: its nodes come and go with the sessions. So does
+  // Machines, whose queue is read when the stream says it changed; with a
+  // service that does not say, it is polled and needs no stream.
+  const streamOn = tabShown && (!pageShown || page === 'settings' || page === 'map' || (page === 'machines' && feed.live));
   useEffect(() => {
     if (!dataSource.subscribe || !streamOn) return;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
     let streamDropped = false;
+    // The stream dropped and no snapshot came since: the lists are read again
+    // when it is back. A snapshot reads them itself.
+    let listsBehind = false;
     const unsubscribe = dataSource.subscribe(
       (event) => {
         noteEventTime(event.time);
         refreshNow();
+        feed.hear(event);
         // A settings change has no session: whatever it names is read again.
         if (event.kind === 'settings.changed') {
           const name = typeof event.setting === 'string' ? event.setting : '';
@@ -833,18 +904,22 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
           return;
         }
         if (event.kind === 'events.dropped') setSettingsChanges((cur) => bumpSettings(cur, SETTINGS_NAMES));
-        const live = addLiveEvent(liveTurnsRef.current, event);
-        if (live.next !== liveTurnsRef.current) {
-          liveTurnsRef.current = live.next;
-          setLiveTurns(live.next);
+        // An event with no session (turn.asked, turn.ended) is in no session's
+        // live turn.
+        if (event.session) {
+          const live = addLiveEvent(liveTurnsRef.current, event);
+          if (live.next !== liveTurnsRef.current) {
+            liveTurnsRef.current = live.next;
+            setLiveTurns(live.next);
+          }
+          if (live.backfill) backfillLive.current(event.session, event.turn!);
         }
-        if (live.backfill) backfillLive.current(event.session, event.turn!);
+        const s = shownRef.current;
         // The shown session: an event of a loaded turn joins that turn, and
         // an event that changes the turn list (not yet counted in it) reads
         // the list again. While a session's turns load, its events wait.
-        if (event.session === selectedSessionRef.current) streamedRef.current?.push(event);
+        if (eventSession(event, s) === selectedSessionRef.current) streamedRef.current?.push(event);
         if (event.turn) loadingTurnsRef.current.get(`${event.session}/${event.turn}`)?.push(event);
-        const s = shownRef.current;
         if (s && event.session === s.session.id && event.turn && s.details[event.turn]) {
           setShown((cur) =>
             cur && cur.session.id === event.session ? { ...cur, details: mergeIntoDetails(cur.details, [event]) } : cur
@@ -926,14 +1001,14 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
         }
         // A turn's end, while the tab is hidden, counts in the tab title.
         if (event.kind === 'run.ended' && !event.probe) noteAttention();
-        if (SUMMARY_KINDS.has(event.kind) || !knownSessionsRef.current.has(event.session)) {
-          knownSessionsRef.current.add(event.session);
+        if (SUMMARY_KINDS.has(event.kind) || (event.session && !knownSessionsRef.current.has(event.session))) {
+          if (event.session) knownSessionsRef.current.add(event.session);
           setListKey((k) => k + 1);
         } else {
-          // Fetch the rows again, at most once per LIST_REFRESH_MS however
-          // busy the stream is.
-          setAllSessions((list) => list && list.map((row) => (row.id === event.session ? { ...row, last: event.time } : row)));
-          if (!refreshTimer) {
+          if (event.session) setAllSessions((list) => list && list.map((row) => (row.id === event.session ? { ...row, last: event.time } : row)));
+          // Fetch the rows again only when the event changes one, at most once
+          // per LIST_REFRESH_MS however busy the stream is.
+          if (ROW_KINDS.has(event.kind) && !refreshTimer) {
             refreshTimer = setTimeout(() => {
               refreshTimer = null;
               setListKey((k) => k + 1);
@@ -945,6 +1020,8 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
       // session again so its turns are not older than the stream.
       (snapshot, cursor) => {
         snapshotGen.current++;
+        listsBehind = false;
+        feed.restarted();
         takeList({ sessions: snapshot, store: cursor?.store, seq: cursor?.seq }, true);
         // The stream starts over: the live turns are read again from it.
         liveTurnsRef.current = {};
@@ -956,14 +1033,15 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
         setStreamUp(up);
         // Back after a drop (the service restarted, the network went away):
         // the stream resumes from its cursor, and the list, the shown session
-        // and the turn list are read again, so nothing the gap changed is left
-        // stale.
-        if (!up) streamDropped = true;
+        // and the feed's lists are read again, so nothing the gap changed is
+        // left stale.
+        if (!up) streamDropped = listsBehind = true;
         else if (streamDropped) {
           streamDropped = false;
+          if (listsBehind) feed.restarted();
+          listsBehind = false;
           setListKey((k) => k + 1);
           setReloadKey((k) => k + 1);
-          refreshQueueRef.current?.();
           setSettingsChanges((cur) => bumpSettings(cur, SETTINGS_NAMES));
         }
       }
@@ -972,7 +1050,7 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
       if (refreshTimer) clearTimeout(refreshTimer);
       unsubscribe();
     };
-  }, [dataSource, streamOn]);
+  }, [dataSource, streamOn, feed.hear, feed.restarted]);
 
   // Read the session list. A source that streams hands its first list over
   // with the stream's snapshot, so this only runs for later refreshes there.
@@ -1706,7 +1784,7 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
       setShown({
         session: { ...row, turnsList: keepRows(held, list.turns) },
         cursor,
-        details: mergeIntoDetails(details, streamed),
+        details: mergeIntoDetails(details, streamed.filter((e) => e.session === sessionId)),
         texts,
         older: !!list.older,
       });
@@ -2182,6 +2260,7 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
           onOpenAgent={canKeepAgents && dataSource.updateAgent ? openAgent : undefined}
           steers={steers}
           getMessage={getMessage}
+          feed={feed}
           sessionOf={sessionOf}
           prefill={prefill}
           onPrefillTaken={() => setPrefill(null)}
@@ -2226,7 +2305,7 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
           onExport={exportSession}
           hidden={columns.narrow && columns.column !== 'convo'}
           commands={commandsBySession[sessionView.id]}
-          approvals={<ApprovalsPanel dataSource={dataSource} sessionId={sessionView.id} />}
+          approvals={<ApprovalsPanel dataSource={dataSource} sessionId={sessionView.id} feed={feed} />}
           onBack={() => columns.back('convo')}
         />
       ) : (

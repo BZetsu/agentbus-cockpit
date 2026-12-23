@@ -4,6 +4,7 @@
 // is already counted in it.
 import { CockpitEvent, SessionList, SessionSummary } from '../types';
 import { addCost } from './turns';
+import { Usage } from '../types';
 
 // One streamed model.responded, kept until a list at or past its seq arrives.
 export interface StreamedCost {
@@ -12,6 +13,7 @@ export interface StreamedCost {
   seq: number;
   usd?: number;
   complete: boolean;
+  usage?: Usage;
 }
 
 export interface ListCursor {
@@ -42,6 +44,7 @@ export function streamedCost(event: CockpitEvent): StreamedCost | null {
     seq: event.seq,
     usd: typeof event.cost_usd === 'number' ? event.cost_usd : undefined,
     complete: typeof event.cost_usd === 'number' && event.cost_complete === true,
+    usage: event.usage,
   };
 }
 
@@ -53,7 +56,7 @@ export function applyList(
 ): { sessions: SessionSummary[]; buffer: StreamedCost[] } {
   const keep = list.seq === undefined ? [] : buffer.filter((c) => c.seq > list.seq!);
   const sessions = list.sessions.map((s) =>
-    keep.reduce((row, c) => (c.session === row.id ? addCost(row, c.usd, c.complete) : row), s)
+    keep.reduce((row, c) => (c.session === row.id ? addCost(row, c.usd, c.complete, c.usage) : row), s)
   );
   return { sessions, buffer: keep };
 }

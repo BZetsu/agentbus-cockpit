@@ -293,7 +293,7 @@ describe('live rows in the app', () => {
     await refresh();
     expect(rowText('b')).toContain('$0.35');
     // An older list (seq 8) is ignored.
-    await send({ seq: 12, session: 'b', kind: 'tool.requested', tool_id: 't' });
+    await send({ seq: 12, session: 'b', kind: 'approval.decided', approval: 'ap' });
     lists.push({ store: 'st', seq: 8, sessions: rowsAt(0.1) });
     await refresh();
     expect(rowText('b')).toContain('$0.35');
@@ -303,7 +303,7 @@ describe('live rows in the app', () => {
   it('a list that already counts a call, then that call streamed, counts it once', async () => {
     const { r, rowText, send, refresh, lists, rowsAt } = await setup();
     lists.push({ store: 'st', seq: 12, sessions: rowsAt(0.35) });
-    await send({ seq: 11, session: 'b', kind: 'tool.requested', tool_id: 't' });
+    await send({ seq: 11, session: 'b', kind: 'approval.decided', approval: 'ap' });
     await refresh();
     expect(rowText('b')).toContain('$0.35');
     await send({ seq: 12, session: 'b', kind: 'model.responded', cost_usd: 0.05, cost_complete: true });
@@ -317,6 +317,7 @@ describe('live rows in the app', () => {
     await send({ seq: 11, session: 'b', kind: 'model.responded', cost_usd: 0.05, cost_complete: true });
     expect(rowText('b')).toContain('$0.35');
     lists.push({ store: 'st', seq: 15, sessions: rowsAt(1) });
+    await send({ seq: 12, session: 'b', kind: 'approval.decided', approval: 'ap' });
     await refresh();
     expect(rowText('b')).toContain('$1.00');
     r.unmount();
@@ -332,7 +333,7 @@ describe('live rows in the app', () => {
     expect(rowText('a')).toContain('2 turns');
     // A list computed before it (seq 9, 1 turn) lands afterwards and is ignored.
     lists.push({ store: 'st', seq: 9, sessions: rowsAt(0.3, 1) });
-    await send({ seq: 12, session: 'b', kind: 'tool.requested', tool_id: 't' });
+    await send({ seq: 12, session: 'b', kind: 'approval.decided', approval: 'ap' });
     await refresh();
     expect(rowText('a')).toContain('2 turns');
     r.unmount();

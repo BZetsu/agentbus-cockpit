@@ -1072,6 +1072,10 @@ export interface DataSource {
   // Whether POST /api/v0/sessions takes the session's agent (data/sessionAgent.ts),
   // from the same OpenAPI description. App reads it once, beside steers.
   takesSessionAgent?(): Promise<boolean>;
+  // Whether the stream says every change of the turn list and the ons
+  // (data/listEvents.ts), from the OpenAPI description of the build that
+  // answers now. Asked each time the stream starts or comes back.
+  tellsLists?(): Promise<boolean>;
   // GET /api/v0/sessions/{id}/messages/{message}: where a message stands
   // (data/steer.ts). null for an answer the cockpit cannot read.
   getMessage?(session: string, message: string): Promise<MessageState | null>;

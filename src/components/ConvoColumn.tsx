@@ -29,6 +29,7 @@ import { BackButton } from './BackButton';
 import { TOO_BIG } from './Changes';
 import { endTop, followsEnd, replyStartTop } from '../utils/autoscroll';
 import { earlierTurns, turnTotal } from '../data/turnRows';
+import { ListFeed, useListRead } from '../data/listEvents';
 import { fromPerson, MessageState, notSteeredLine, senderName, steerNotes, steerOf } from '../data/steer';
 import { breadcrumb, CrumbSession, shownAskers } from '../data/breadcrumb';
 
@@ -61,6 +62,8 @@ interface ConvoColumnProps {
   steers?: boolean;
   // Reads where a message offered to the running turn stands (data/steer.ts).
   getMessage?: (session: string, message: string) => Promise<MessageState | null>;
+  // Says when a sent message's turn changed; without it they are polled.
+  feed?: ListFeed;
   // Finds a session by id in the list the cockpit holds, to show where this
   // one sits in the tree of asks (data/breadcrumb.ts). Absent: no breadcrumb.
   sessionOf?: (id: string) => CrumbSession | undefined;
@@ -484,8 +487,17 @@ export interface QueuedRow {
 // An update of a session's pending messages.
 export type PendingUpdate = (list: Pending[]) => Pending[];
 
-// How often a queued message's turn is read.
+// How often a queued message's turn is read, from a service whose stream does
+// not say when it changes (data/listEvents.ts).
 export const QUEUED_POLL_MS = 3000;
+
+// Reads each id in turn. One that fails stops none of the others; the read as
+// a whole then failed, so it is tried again.
+async function eachOf(ids: string[], read: (id: string) => Promise<void>): Promise<void> {
+  let failed: unknown;
+  for (const id of ids) await read(id).catch((err) => (failed = err ?? new Error('failed')));
+  if (failed !== undefined) throw failed;
+}
 
 // How long a message queued behind nothing waits before it says it waits for
 // a runner (see liveStatus).
@@ -803,6 +815,7 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
   onOpenAgent,
   steers,
   getMessage,
+  feed,
   sessionOf,
   onStop,
   onCancelQueued,
@@ -1098,6 +1111,8 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
   const [localPending, setLocalPending] = useState<Pending[]>([]);
   const pending = keptPending ?? localPending;
   const setPending = onPending ?? setLocalPending;
+  const setPendingRef = useRef(setPending);
+  setPendingRef.current = setPending;
   const [sendError, setSendError] = useState<string | null>(null);
   // The record's queued turns, as pending rows. The browser's own message for
   // a turn shows at once and is the same row as the record's turn: it keeps
@@ -1412,61 +1427,55 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
   // shows as failed, with why.
   const sessionId = session.id;
   const waiting = pending.filter((p) => p.state === 'submitted' && p.turn).map((p) => p.turn!).join(',');
-  useEffect(() => {
-    if (!queuedTurn || waiting === '') return;
-    let active = true;
-    const check = async () => {
-      for (const turn of waiting.split(',')) {
-        try {
-          const st = await queuedTurn(sessionId, turn);
-          if (!active) return;
-          if (st.ended && st.failed)
-            setPending((list) => list.map((x) => (x.turn === turn && x.state === 'submitted' ? { ...x, state: 'failed', error: st.why } : x)));
-        } catch {
-          // A read that fails is tried again on the next tick.
-        }
-      }
-    };
-    const id = setInterval(check, QUEUED_POLL_MS);
-    return () => {
-      active = false;
-      clearInterval(id);
-    };
-  }, [waiting, queuedTurn, sessionId]);
+  const readWaiting = useMemo(
+    () =>
+      !queuedTurn || waiting === ''
+        ? undefined
+        : (wanted: () => boolean) =>
+            eachOf(waiting.split(','), async (turn) => {
+              const st = await queuedTurn(sessionId, turn);
+              if (wanted() && st.ended && st.failed)
+                setPendingRef.current((list) => list.map((x) => (x.turn === turn && x.state === 'submitted' ? { ...x, state: 'failed', error: st.why } : x)));
+            }),
+    [waiting, queuedTurn, sessionId]
+  );
+  useListRead(feed, 'sent', readWaiting, QUEUED_POLL_MS, false);
 
   // A message offered to the running turn as a note (steer): read where it
   // stands until it is delivered or has to run. Delivered: it stays a message
   // that names the turn that got it. Ran: it waits as any queued message,
   // and gives way to its turn once the list has it.
   const offered = pending.filter((p) => p.state === 'pending' && p.message).map((p) => p.message!).join(',');
+  const readOffered = useMemo(
+    () =>
+      !getMessage || offered === ''
+        ? undefined
+        : (wanted: () => boolean) =>
+            eachOf(offered.split(','), async (message) => {
+              const m = await getMessage(sessionId, message);
+              if (!wanted() || !m || m.state === 'pending') return;
+              setPendingRef.current((list) =>
+                list.map((x) =>
+                  x.message !== message || x.state !== 'pending'
+                    ? x
+                    : m.state === 'delivered'
+                      ? { ...x, state: 'delivered', deliveredTo: m.deliveredTo }
+                      : { ...x, state: 'submitted', turn: m.turn ?? x.turn, queuedAt: steadyNow() }
+                )
+              );
+            }),
+    [offered, getMessage, sessionId]
+  );
+  useListRead(feed, 'sent', readOffered, QUEUED_POLL_MS, false);
+  // The stream said which turn was given a message: that settles its row,
+  // whatever a read says. It may come before the send's own answer.
+  const given = feed?.given;
   useEffect(() => {
-    if (!getMessage || offered === '') return;
-    let active = true;
-    const check = async () => {
-      for (const message of offered.split(',')) {
-        try {
-          const m = await getMessage(sessionId, message);
-          if (!active || !m || m.state === 'pending') continue;
-          setPending((list) =>
-            list.map((x) =>
-              x.message !== message || x.state !== 'pending'
-                ? x
-                : m.state === 'delivered'
-                  ? { ...x, state: 'delivered', deliveredTo: m.deliveredTo }
-                  : { ...x, state: 'submitted', turn: m.turn ?? x.turn, queuedAt: steadyNow() }
-            )
-          );
-        } catch {
-          // A read that fails is tried again on the next tick.
-        }
-      }
-    };
-    const id = setInterval(check, QUEUED_POLL_MS);
-    return () => {
-      active = false;
-      clearInterval(id);
-    };
-  }, [offered, getMessage, sessionId]);
+    if (!given) return;
+    const taken = (p: Pending) => (p.state === 'pending' || p.state === 'submitted') && !!p.message && given.has(p.message);
+    if (pending.some(taken))
+      setPendingRef.current((list) => list.map((p) => (taken(p) ? { ...p, state: 'delivered', deliveredTo: given.get(p.message!) } : p)));
+  }, [given, pending]);
 
   // The turns on screen or within NEAR_PX of it, told as the chat scrolls.
   // A browser without IntersectionObserver is told every turn.

@@ -1,5 +1,6 @@
 import { readOutcome, WorkspaceOutcome } from './outcome';
 import { messageOf, MessageState, sentOf, STEER_API, takesSteer } from './steer';
+import { tellsLists } from './listEvents';
 import { sessionAgentBody, takesSessionAgent } from './sessionAgent';
 import { AgentCreate, AgentPackage, packageOf, packagesOf, PackageSummary } from './packages';
 import { opensOwnWorkspace, sessionStartBody } from './sessionStart';
@@ -1306,6 +1307,17 @@ export class LiveDataSource implements DataSource {
   // Whether POST /api/v0/sessions takes the session's agent (data/sessionAgent.ts).
   async takesSessionAgent(): Promise<boolean> {
     return takesSessionAgent(await this.describe());
+  }
+
+  // Whether the stream says every change of the turn list and the ons
+  // (data/listEvents.ts). The service may have been replaced by another build
+  // since its description was read: then it is read again.
+  private describedBuild?: string;
+  async tellsLists(): Promise<boolean> {
+    const build = JSON.stringify(await this.getVersion());
+    if (this.describedBuild !== undefined && this.describedBuild !== build) this.openapi = undefined;
+    this.describedBuild = build;
+    return tellsLists(await this.describe());
   }
 
   async getVersion(): Promise<VersionInfo> {

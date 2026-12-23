@@ -90,20 +90,23 @@ export function turnCost(events: CockpitEvent[]): { usd: number | null; complete
 // sum: a row whose total is null after an unpriced call has cost_complete
 // false, and stays incomplete when a priced call follows. Only a row that says
 // nothing about completeness (undefined) counts as complete so far.
-export function addCost(session: SessionSummary, usd: number | undefined, complete: boolean): SessionSummary {
+export function addCost(session: SessionSummary, usd: number | undefined, complete: boolean, used?: Usage | null): SessionSummary {
+  const usage = { ...session.usage };
+  addUsage(usage, used);
   const wasComplete = session.cost_complete !== false;
   return {
     ...session,
+    usage,
     cost_usd: usd !== undefined ? (session.cost_usd ?? 0) + usd : session.cost_usd,
     cost_complete: wasComplete && usd !== undefined && complete,
   };
 }
 
-// A streamed model.responded adds its cost to its session's shown total.
+// A streamed model.responded adds its cost and tokens to its session's shown total.
 export function addStreamedCost(session: SessionSummary, event: CockpitEvent): SessionSummary {
   if (event.kind !== 'model.responded' || event.session !== session.id) return session;
   const usd = typeof event.cost_usd === 'number' ? event.cost_usd : undefined;
-  return addCost(session, usd, event.cost_complete === true);
+  return addCost(session, usd, event.cost_complete === true, event.usage);
 }
 
 function bySeq(events: CockpitEvent[]): CockpitEvent[] {

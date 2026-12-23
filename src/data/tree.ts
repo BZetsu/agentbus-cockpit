@@ -6,7 +6,7 @@
 //
 // It is built from what the cockpit already holds: the session rows
 // (GET /api/v0/sessions, kept live by the event stream) and the turn list
-// (GET /api/v0/turns, read every few seconds). It asks nothing of its own.
+// (GET /api/v0/turns, read again when it changes). It asks nothing of its own.
 import { SessionSummary } from '../types';
 import { ApiTurn } from './jobs';
 import { sessionAgent } from './sessionAgent';
@@ -89,7 +89,7 @@ function own(s: SessionSummary, turns: ApiTurn[]): Pick<TreeNode, 'doing' | 'sin
     return { doing: 'done', turns: stop, ...(last ? { ended: last } : {}) };
   }
   // Otherwise the turn list does not hold the latest turn yet (it holds the
-  // newest turns only, read every few seconds): the row's own state, kept
+  // newest turns only, read a moment after an event): the row's own state, kept
   // current by the stream.
   const row = turnState(s.state);
   if (row === 'working' || row === 'waiting-for-approval') return { doing: row, turns: stop };

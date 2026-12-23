@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { ApiOn, ApiTurn, QueueSource } from './jobs';
+import { ListFeed, useListRead } from './listEvents';
 
-// How often the turns are read again. The turn list has no stream of its
-// own, so it stays live by reading the list every POLL_MS.
+// How often the turns and the ons are read again from a service whose stream
+// does not say when they change (data/listEvents.ts).
 export const POLL_MS = 2000;
 
 // The turns of the queue, tied together.
@@ -54,43 +55,53 @@ export function queueView(turns: ApiTurn[], error: string | null, refresh: () =>
   };
 }
 
-// Reads the turns every POLL_MS while mounted.
-export function useQueue(src: QueueSource | undefined): QueueView | undefined {
+// The turns and the ons, each read again when the feed says it changed
+// (data/listEvents.ts), and every POLL_MS from a service that does not say.
+export function useQueue(src: QueueSource | undefined, feed?: ListFeed): QueueView | undefined {
   const pollMs = src?.pollMs ?? POLL_MS;
   const [turns, setTurns] = useState<ApiTurn[]>([]);
   const [ons, setOns] = useState<ApiOn[] | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
-  const [tick, setTick] = useState(0);
-  const refresh = useCallback(() => setTick((t) => t + 1), []);
 
-  useEffect(() => {
-    if (!src) return;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const read = async () => {
-      try {
-        // The ons are read with the turns; a failed ons read keeps the last
-        // ones and never hides the turn list.
-        const [list, onList] = await Promise.all([
-          src.listTurns(),
-          src.listOns ? src.listOns().catch(() => undefined) : Promise.resolve(null),
-        ]);
-        if (!active) return;
-        setTurns(list);
-        if (onList !== undefined) setOns(onList);
-        setError(null);
-      } catch (err) {
-        if (active) setError((err as Error).message);
-      } finally {
-        if (active) timer = setTimeout(read, pollMs);
-      }
-    };
-    read();
-    return () => {
-      active = false;
-      if (timer) clearTimeout(timer);
-    };
-  }, [src, pollMs, tick]);
+  const readTurns = useMemo(
+    () =>
+      src &&
+      (async (wanted: () => boolean) => {
+        try {
+          const list = await src.listTurns();
+          if (!wanted()) return;
+          setTurns(list);
+          setError(null);
+        } catch (err) {
+          if (wanted()) setError((err as Error).message);
+          throw err;
+        }
+      }),
+    [src]
+  );
+  // A failed read of the ons keeps the last ones and shows no error.
+  const readOns = useMemo(
+    () =>
+      src &&
+      (async (wanted: () => boolean) => {
+        const list = src.listOns ? await src.listOns() : null;
+        if (wanted()) setOns(list);
+      }),
+    [src]
+  );
+  const turnsNow = useListRead(feed, 'turns', readTurns, pollMs);
+  const onsNow = useListRead(feed, 'ons', readOns, pollMs);
+  const refresh = useCallback(() => {
+    turnsNow();
+    onsNow();
+  }, [turnsNow, onsNow]);
 
-  return useMemo(() => (src ? queueView(turns, error, refresh, ons) : undefined), [src, turns, error, refresh, ons]);
+  // A message given to a running turn as a note never runs: its queued turn is
+  // over, even where the read came before control marked it so.
+  const given = feed?.given;
+  const queued = useMemo(
+    () => (given?.size ? turns.filter((t) => t.state !== 'submitted' || !t.message || !given.has(t.message)) : turns),
+    [turns, given]
+  );
+  return useMemo(() => (src ? queueView(queued, error, refresh, ons) : undefined), [src, queued, error, refresh, ons]);
 }
