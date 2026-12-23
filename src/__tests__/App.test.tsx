@@ -215,6 +215,9 @@ describe('App', () => {
   });
 
   it('R4#2 the list shown comes from the same snapshot the stream starts from', async () => {
+    // The clock is the test's: the next poll of the list, which answers the
+    // older snapshot, does not come however slow the run.
+    vi.useFakeTimers();
     const row = (id: string, last: string, turns: number): SessionSummary => ({
       id, agent: 'claude', client: 'c', title: id, started: '2026-11-05T09:00:00Z',
       last, open: true, turns, usage: { input_tokens: turns * 1000, output_tokens: 0 },

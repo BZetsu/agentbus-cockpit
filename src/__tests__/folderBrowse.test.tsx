@@ -3,7 +3,7 @@
 // form. It only picks a folder: the field gets it, everything else typed in
 // the form stays, and the session starts from the form's own Start.
 import { act } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NewSessionDialog } from '../components/NewSessionDialog';
 import { pathParts } from '../components/FolderBrowser';
 import { badFolderName, FOLDER_BROWSE_API, FolderListing, listFolder, makeFolder } from '../data/folderBrowse';
@@ -87,6 +87,10 @@ async function browse() {
 }
 
 describe('the data module', () => {
+  // The clock the time limit is read from is the test's: it stands still, so
+  // a slow run never reaches the limit. The zero wait between reads is real.
+  beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }));
+  afterEach(() => vi.useRealTimers());
   const http = { baseUrl: BASE, headers: { Authorization: 'Bearer t' }, pollMs: 0, timeoutMs: 1000 };
 
   // A POST of a machine action of kind (folder.list or folder.make), as the

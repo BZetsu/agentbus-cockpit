@@ -13,6 +13,10 @@ import { versionLabel } from '../utils/format';
 import { RunnerInfo, SavedAgent } from '../types';
 import { ev, flush, jsonl, MachinesView, render } from './helpers';
 
+// The rows below are timed from now, and read as "3 min ago": the date stands
+// still from here on, so they read the same however slow the run.
+vi.useFakeTimers({ toFake: ['Date'] });
+
 const runners: RunnerInfo[] = [
   {
     id: 'run_a',

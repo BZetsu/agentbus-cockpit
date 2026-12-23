@@ -262,6 +262,9 @@ describe('the Agents column', () => {
 // The cockpit reads the subscriptions again when a subscription agent's
 // turn ends, not only once a minute; an API-key agent's turn end does not.
 describe("reading usage at a turn's end", () => {
+  // The clock is the test's: the once-a-minute read does not come.
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
   const turn = (session: string, t: string, access?: string): CockpitEvent[] => [
     ev({ session, kind: 'turn.started', turn: t, text: 'hi', agent: 'claude', agent_id: 'claude', folder: '/w', ...(access ? { access } : {}) }),
     ev({ session, kind: 'model.requested', turn: t, exchange: `x-${t}`, model: 'm' }),

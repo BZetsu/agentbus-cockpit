@@ -5,7 +5,7 @@
 // still hold show read-only, as shell entries between the turns. Against a
 // fake client API.
 import { act } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { LiveDataSource } from '../data/LiveDataSource';
 import { ReplayDataSource } from '../data/ReplayDataSource';
@@ -147,7 +147,11 @@ const goBtn = (r: { container: HTMLElement }) => r.container.querySelector('#c-r
 const shells = (r: { container: HTMLElement }) => [...r.container.querySelectorAll('#convo .shell')] as HTMLElement[];
 const posts = (svc: ReturnType<typeof fakeService>, path: string) => svc.reqs.filter((q) => q.method === 'POST' && q.path === path);
 
+// The clock is the test's: a poll of the lists or the stream's idle limit
+// does not come however slow the run.
+beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 

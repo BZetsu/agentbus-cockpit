@@ -166,12 +166,16 @@ async function scrollTo(c: HTMLElement, top: number) {
   await settle();
 }
 
+// The clock is the test's: a poll of the lists, or the stream's idle limit,
+// does not come however slow the run.
 beforeEach(() => {
+  vi.useFakeTimers();
   localStorage.clear();
   counts.markdown = [];
 });
 afterEach(() => {
   unmountAll();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 

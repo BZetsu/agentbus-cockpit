@@ -5,6 +5,7 @@ import { click, render } from './helpers';
 
 describe('CopyButton', () => {
   afterEach(() => {
+    vi.useRealTimers();
     document.body.innerHTML = '';
   });
 
@@ -24,6 +25,8 @@ describe('CopyButton', () => {
   });
 
   it('shows the copied label after a click', async () => {
+    // The label goes after a while: the clock is the test's, so not before it is read.
+    vi.useFakeTimers();
     stubClipboard();
     const r = await render(<CopyButton text="x" copiedLabel="Copied" />);
     await click(r.container.querySelector('button'));

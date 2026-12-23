@@ -5,8 +5,9 @@
 // reason; done sends the same POST, with the same idempotency_key, once more.
 // The workspace does not exist before the check is done, so no session is
 // ever asked for before it.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LiveDataSource } from '../data/LiveDataSource';
+import { flush, testSignal, waitFor } from './helpers';
 
 const BASE = 'http://cockpit.test';
 
@@ -43,11 +44,34 @@ function service(answers: Array<() => Response>, reads: Array<() => Response> = 
   return calls;
 }
 
-const source = () => new LiveDataSource({ baseUrl: BASE, token: 't', folderCheckPollMs: 5, folderCheckTimeoutMs: 200 });
+const POLL = 5;
+const LIMIT = 200;
+const source = () => new LiveDataSource({ baseUrl: BASE, token: 't', folderCheckPollMs: POLL, folderCheckTimeoutMs: LIMIT });
 const posts = (calls: ReturnType<typeof service>, path: string) => calls.filter((c) => c.method === 'POST' && c.path === path);
 const reads = (calls: ReturnType<typeof service>) => calls.filter((c) => c.method === 'GET' && c.path.startsWith('/api/v0/machine-actions/'));
 
-afterEach(() => vi.unstubAllGlobals());
+// The clock is the test's, so the check's time limit passes only when the
+// test moves it, however slow the machine is.
+beforeEach(() => vi.useFakeTimers({ now: 0 }));
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+// The call's own result, with the clock moved to its next poll each time it
+// waits on one. While it waits on an answer the clock stands still.
+async function polled<T>(call: Promise<T>): Promise<T> {
+  let ended = false;
+  const end = () => {
+    ended = true;
+  };
+  call.then(end, end);
+  await waitFor(() => ended, 'the call to end', testSignal(), async (signal) => {
+    await flush();
+    if (!signal?.aborted && vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+  });
+  return call;
+}
 
 describe('createWorkspace and the folder check', () => {
   it('202 reads the machine action until done, then the same POST once more gives the workspace', async () => {
@@ -57,7 +81,7 @@ describe('createWorkspace and the folder check', () => {
     );
     let checking = 0;
     const src = source();
-    const ws = await src.createWorkspace({ agent: 'a', folder: '/Users/ana/x', onChecking: () => checking++ });
+    const ws = await polled(src.createWorkspace({ agent: 'a', folder: '/Users/ana/x', onChecking: () => checking++ }));
     expect(ws).toBe('ws_1');
     expect(checking).toBe(1);
     // The action is read by its id, while queued and once done; the POST is
@@ -78,7 +102,7 @@ describe('createWorkspace and the folder check', () => {
 
   it("a 201 with no workspace field falls back to the action's result.workspace", async () => {
     service([() => json(CHECKING, 202), () => json({ id: 'ws_1', mode: 'copy' }, 201)]);
-    expect(await source().createWorkspace({ agent: 'a', folder: '/a' })).toBe('ws_1');
+    expect(await polled(source().createWorkspace({ agent: 'a', folder: '/a' }))).toBe('ws_1');
   });
 
   it('a refused action throws its reason; the POST is not sent again, and no session is made', async () => {
@@ -86,26 +110,26 @@ describe('createWorkspace and the folder check', () => {
       [() => json(CHECKING, 202), () => json({ error: 'should not be sent' }, 500)],
       [() => json(action('refused', { refused: 'the folder does not exist on that machine', result: undefined }))]
     );
-    await expect(source().createWorkspace({ agent: 'a', folder: '/nope' })).rejects.toThrow('the folder does not exist on that machine');
+    await expect(polled(source().createWorkspace({ agent: 'a', folder: '/nope' }))).rejects.toThrow('the folder does not exist on that machine');
     expect(posts(calls, '/api/v0/workspaces')).toHaveLength(1);
     expect(posts(calls, '/api/v0/sessions')).toHaveLength(0);
   });
 
   it('a 202 that names no machine action (the old job shape) is an error, not a wait', async () => {
     const calls = service([() => json({ job: 'fj_1', machine: 'con_1', state: 'checking', workspace: 'ws_1' }, 202)]);
-    await expect(source().createWorkspace({ agent: 'a', folder: '/a' })).rejects.toThrow('the service named no machine action');
+    await expect(polled(source().createWorkspace({ agent: 'a', folder: '/a' }))).rejects.toThrow('the service named no machine action');
     expect(posts(calls, '/api/v0/workspaces')).toHaveLength(1);
     expect(reads(calls)).toHaveLength(0);
   });
 
   it('the action read failing throws the service words', async () => {
     service([() => json(CHECKING, 202)], [() => json({ error: 'no machine action by that id' }, 404)]);
-    await expect(source().createWorkspace({ agent: 'a', folder: '/a' })).rejects.toThrow('no machine action by that id');
+    await expect(polled(source().createWorkspace({ agent: 'a', folder: '/a' }))).rejects.toThrow('no machine action by that id');
   });
 
   it('every POST of one call carries the same idempotency_key and body, made when the request has none', async () => {
     const calls = service([() => json(CHECKING, 202), () => json({ workspace: 'ws_1' }, 201)]);
-    await source().createWorkspace({ agent: 'a', folders: [{ folder: '/a' }, { folder_ref: 'fld_1' }], machine: 'con_1' });
+    await polled(source().createWorkspace({ agent: 'a', folders: [{ folder: '/a' }, { folder_ref: 'fld_1' }], machine: 'con_1' }));
     const keys = posts(calls, '/api/v0/workspaces').map((c) => c.body.idempotency_key);
     expect(keys).toHaveLength(2);
     expect(typeof keys[0]).toBe('string');
@@ -117,14 +141,14 @@ describe('createWorkspace and the folder check', () => {
 
   it("uses the request's own key when it has one", async () => {
     const calls = service([() => json(CHECKING, 202), () => json({ workspace: 'ws_1' }, 201)]);
-    await source().createWorkspace({ agent: 'a', folder: '/a', idempotency_key: 'k1' });
+    await polled(source().createWorkspace({ agent: 'a', folder: '/a', idempotency_key: 'k1' }));
     expect(posts(calls, '/api/v0/workspaces').map((c) => c.body.idempotency_key)).toEqual(['k1', 'k1']);
   });
 
   it('a folder_ref body that gets 201 at once behaves as before, with one POST and no action read', async () => {
     const calls = service([() => json({ workspace: 'ws_9' }, 201)]);
     let checking = 0;
-    const id = await source().createWorkspace({ agent: 'a', folder_ref: 'fld_1', machine: 'con_1', onChecking: () => checking++ });
+    const id = await polled(source().createWorkspace({ agent: 'a', folder_ref: 'fld_1', machine: 'con_1', onChecking: () => checking++ }));
     expect(id).toBe('ws_9');
     expect(checking).toBe(0);
     const ws = posts(calls, '/api/v0/workspaces');
@@ -135,16 +159,19 @@ describe('createWorkspace and the folder check', () => {
 
   it('an action that stays queued stops with its own words after the time limit', async () => {
     const calls = service([() => json(CHECKING, 202)], [() => json(CHECKING)]);
-    await expect(source().createWorkspace({ agent: 'a', folder: '/slow' })).rejects.toThrow(
+    await expect(polled(source().createWorkspace({ agent: 'a', folder: '/slow' }))).rejects.toThrow(
       'the machine did not check the folder in time; send it again'
     );
+    // Read at every poll up to the limit, and not past it.
+    expect(Date.now()).toBe(LIMIT);
+    expect(reads(calls)).toHaveLength(LIMIT / POLL);
     expect(posts(calls, '/api/v0/workspaces')).toHaveLength(1);
     expect(posts(calls, '/api/v0/sessions')).toHaveLength(0);
   });
 
   it('503 and other refusals throw the service words with the status, as before', async () => {
     service([() => json({ error: 'machine con_1 is offline' }, 503)]);
-    await expect(source().createWorkspace({ agent: 'a', folder: '/a', machine: 'con_1' })).rejects.toMatchObject({
+    await expect(polled(source().createWorkspace({ agent: 'a', folder: '/a', machine: 'con_1' }))).rejects.toMatchObject({
       message: 'machine con_1 is offline',
       status: 503,
     });
@@ -160,7 +187,7 @@ describe('startSession and the folder check', () => {
       [() => json(SESSION_CHECK, 202), () => json({ session: 's_new' }, 201)]
     );
     let checking = 0;
-    const started = await source().startSession({ agent: 'a', prompt: 'go', folder: '/Users/ana/x', onChecking: () => checking++ });
+    const started = await polled(source().startSession({ agent: 'a', prompt: 'go', folder: '/Users/ana/x', onChecking: () => checking++ }));
     expect(started.turn).toBe('T1');
     expect(checking).toBe(1);
     expect(reads(calls).map((c) => c.path)).toEqual([
@@ -179,7 +206,7 @@ describe('startSession and the folder check', () => {
       [() => json({ id: 'job_1', kind: 'folder.check', state: 'refused', refused: 'that folder is not on this machine' })],
       [() => json({ id: 'job_1', kind: 'folder.check', state: 'queued' }, 202)]
     );
-    await expect(source().startSession({ agent: 'a', prompt: 'go', folder: '/x' })).rejects.toThrow('that folder is not on this machine');
+    await expect(polled(source().startSession({ agent: 'a', prompt: 'go', folder: '/x' }))).rejects.toThrow('that folder is not on this machine');
     expect(posts(calls, '/api/v0/turns')).toHaveLength(0);
   });
 });

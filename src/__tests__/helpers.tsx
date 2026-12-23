@@ -102,7 +102,7 @@ export async function until(check: () => boolean, what: string): Promise<void> {
 
 // The running test's own signal, which vitest aborts when the test is cut
 // off at its limit (or the run is stopped).
-function testSignal(): AbortSignal | undefined {
+export function testSignal(): AbortSignal | undefined {
   return getCurrentTest()?.context.signal;
 }
 

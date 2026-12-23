@@ -7,10 +7,12 @@ import { App, TURN_END_POLL_MS } from '../App';
 import { NEAR_BATCH_MS, TOO_LATE } from '../components/ConvoColumn';
 import { checkConnection } from '../data/connection';
 import { isAgentBusCopy } from '../data/folders';
+import { SETTLE_MS } from '../data/listEvents';
 import { FOLDER_CHECK_POLL_MS, LiveDataSource } from '../data/LiveDataSource';
+import { resetClock } from '../data/liveStatus';
 import { buildTurns } from '../data/turns';
 import { CockpitEvent } from '../types';
-import { choose as chooseOpt, click, continuedLine, ev, flush, optionsOf, panelOpen, render, rowSession, selectIn, shownSession, until } from './helpers';
+import { choose as chooseOpt, click, continuedLine, ev, flush, optionsOf, panelOpen, render, rowSession, selectIn, shownSession, untilAdvanced } from './helpers';
 
 const BASE = 'http://cockpit.test';
 
@@ -353,7 +355,14 @@ const SAVED = [
   { id: 'codex', name: 'Codex', harness: 'codex', access: 'subscription' },
 ];
 
-beforeEach(() => localStorage.clear());
+// The clock is the test's: a poll of the lists, the stream's idle limit, or a
+// minute on a running line does not come however slow the run. The offset
+// learned from an earlier test's events is dropped, so no line counts its time.
+beforeEach(() => {
+  vi.useFakeTimers();
+  resetClock();
+  localStorage.clear();
+});
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -2415,10 +2424,6 @@ describe('Failures in a turn', () => {
 // The Sessions column lists every session, newest first, whatever agent is
 // selected; a session is renamed from its row or the conversation's header.
 describe('The sessions list and rename', () => {
-  beforeEach(() => {
-    vi.useRealTimers();
-  });
-
   const titles = (c: HTMLElement) => Array.from(c.querySelectorAll('#sessions .sess')).map((b) => rowSession(b));
 
   it('lists every session newest first, and picking an agent filters nothing', async () => {
@@ -2690,7 +2695,11 @@ describe('New session: the machine, then a folder on it', () => {
     // box has come online since the list was read: a new report.
     machines[2] = machine('box', 'con_b', true);
     await svc.send({ id: 'evt_rr', kind: 'runner.reported', time: '2026-11-12T08:01:00Z', session: '', runner: 'con_b' } as CockpitEvent);
-    await until(() => lists() > before, 'the machines read again');
+    await untilAdvanced(() => lists() > before, 'the machines read again', SETTLE_MS);
+    // Time for a second read, had the event asked for one.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2 * SETTLE_MS);
+    });
     await settle();
     expect(lists()).toBe(before + 1);
     expect((await optionsOf(dialog, 'machine')).find((o) => o[0] === 'con_b')).toEqual(['con_b', 'box', false]);

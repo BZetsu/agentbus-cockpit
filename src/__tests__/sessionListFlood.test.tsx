@@ -4,7 +4,7 @@
 // most one more read after it. A remount does not add readers, and a failed
 // read keeps the list shown with no unhandled rejection.
 import { act } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { LiveDataSource } from '../data/LiveDataSource';
 import { CockpitEvent } from '../types';
@@ -12,8 +12,12 @@ import { flush, render, unmountAll, until } from './helpers';
 
 const BASE = 'http://svc.test';
 
+// The clock is the test's: a poll of the lists or the stream's idle limit
+// does not come however slow the run.
+beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
   unmountAll();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   document.body.innerHTML = '';
 });

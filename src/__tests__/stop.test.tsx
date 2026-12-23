@@ -2,10 +2,11 @@
 // Stopping a running turn from its status line, against a fake client API
 // (POST /api/v0/turns/<id>/stop).
 import { act } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { LiveDataSource } from '../data/LiveDataSource';
 import { ReplayDataSource } from '../data/ReplayDataSource';
+import { resetClock } from '../data/liveStatus';
 import { buildTurns } from '../data/turns';
 import { CockpitEvent, DataSource } from '../types';
 import { click, ev, flush, jsonl, render } from './helpers';
@@ -140,7 +141,15 @@ const footState = (r: { container: HTMLElement }) => r.container.querySelector('
 const liveLine = (r: { container: HTMLElement }) => r.container.querySelector('#convo .tb .m-live');
 const stops = (svc: ReturnType<typeof fakeService>) => svc.reqs.filter((q) => q.method === 'POST' && q.path.endsWith('/stop'));
 
+// The clock is the test's: a poll of the lists, the stream's idle limit, or a
+// minute on a running line does not come however slow the run. The offset
+// learned from an earlier test's events is dropped, so no line counts its time.
+beforeEach(() => {
+  vi.useFakeTimers();
+  resetClock();
+});
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -171,9 +180,11 @@ describe('The Stop button', () => {
       ev({ session: 's1', kind: 'turn.started', turn: 'T1', text: 'hello' }),
       ev({ session: 's1', kind: 'model.requested', turn: 'T1', exchange: 'x1' }),
     ];
+    // Three seconds after the model was asked.
+    vi.setSystemTime(Date.parse(handPointed[1].time) + 3000);
     const svc = fakeService({ sessions: [row('s1', { resumable: false })], events: { s1: handPointed } });
     const r = await mount(svc);
-    expect(liveLine(r)?.textContent).toMatch(/^waiting on the model · call 1 · \d+s$/);
+    expect(liveLine(r)?.textContent).toBe('waiting on the model · call 1 · 3s');
     // No Stop: a message typed here would queue behind it.
     expect(stopBtn(r)).toBeNull();
     expect(goBtn(r).textContent).toBe('Queue');

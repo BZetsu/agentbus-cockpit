@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { ReplayDataSource } from '../data/ReplayDataSource';
 import { callGroups } from '../data/turns';
@@ -469,6 +469,8 @@ describe('the conversation column', () => {
 });
 
 describe('selection edge cases', () => {
+  afterEach(() => vi.useRealTimers());
+
   it('a tool call whose exchange matches no model call is never put under another call', async () => {
     const evs = [
       ev({ seq: 1, session: 'ux', kind: 'turn.started', turn: 'U', exchange: 'x1', text: 'go' }),
@@ -499,6 +501,9 @@ describe('selection edge cases', () => {
   // The new session's history can be empty when it loads, or already hold its
   // first turn. Either way the session panel shows.
   it.each([0, 1])('starting a new session while a call is selected shows the new session panel (%i turns loaded)', async (turns) => {
+    // The clock is the test's: the next poll of the list, which does not hold
+    // the new session, does not come however slow the run.
+    vi.useFakeTimers();
     const replay = new ReplayDataSource(jsonl(events()));
     const freshEvents = [
       ev({ seq: 50, session: 'fresh', kind: 'turn.started', turn: 'F1', exchange: 'f1', text: 'hello' }),

@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { act } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalCard } from '../components/ApprovalCard';
 import { ApprovalsPanel } from '../components/ApprovalsPanel';
 import { ApprovalGone, ApprovalDecision, DataSource, HeldApproval } from '../types';
 import { click, flush, render, unmountAll } from './helpers';
 
-afterEach(() => unmountAll());
+afterEach(() => {
+  unmountAll();
+  vi.useRealTimers();
+});
 
 const ap = (over: Partial<HeldApproval> = {}): HeldApproval => ({
   id: 'ap1',
@@ -95,10 +99,15 @@ describe('the approval card', () => {
   });
 
   it('counts down the time left to answer while the hold is live', async () => {
+    vi.useFakeTimers();
     const { container } = await render(
       <ApprovalCard approval={ap({ requested: new Date().toISOString() })} decide={async () => {}} />
     );
-    expect(container.querySelector('.ask-card-countdown')?.textContent).toMatch(/^\d+s to answer$/);
+    expect(container.querySelector('.ask-card-countdown')?.textContent).toBe('60s to answer');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(container.querySelector('.ask-card-countdown')?.textContent).toBe('50s to answer');
   });
 
   it('shows the hold timing out once the window has elapsed', async () => {
