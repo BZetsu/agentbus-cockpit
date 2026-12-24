@@ -11,4 +11,11 @@ describe('Choose a folder', () => {
     expect(rules.length).toBeGreaterThan(0);
     for (const m of rules) expect(m[2]).not.toMatch(/--mono|monospace/);
   });
+
+  it('gives the folder list a fixed height so its rows stay put', () => {
+    const list = [...css.matchAll(/([^{}]*)\{([^{}]*)\}/g)].find((m) => m[1].trim() === '.fd-list');
+    expect(list).toBeDefined();
+    expect(list![2]).toMatch(/(^|;)\s*height:\s*16rem\s*(;|$)/);
+    expect(list![2]).not.toMatch(/max-height/);
+  });
 });
