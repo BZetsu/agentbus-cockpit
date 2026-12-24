@@ -278,7 +278,7 @@ describe('the Settings page', () => {
     expect((container.querySelector('input[name="limits.max_cost_usd_per_tree"]') as HTMLInputElement).value).toBe('0');
     // The rules split into a Commands group and a Tools group.
     await pick(container, '[data-part="sandbox"]');
-    expect(container.querySelector('.pg-side')!.textContent).toContain('These rules apply only to Sandbox sessions. Direct and Copy sessions have none.');
+    expect(container.querySelector('.pg-side')!.textContent).toContain('Forbid applies in every session. Allow and Ask apply only in Sandbox sessions: Direct and Copy sessions never ask.');
     expect(container.textContent).not.toContain('Permissions');
     expect([...container.querySelectorAll('.pg-main .pg-ctl-h')].map((x) => x.textContent)).toEqual(['Commands', 'Tools']);
     expect((container.querySelector('textarea[name="forbid"]') as HTMLTextAreaElement).value).toBe('git push');

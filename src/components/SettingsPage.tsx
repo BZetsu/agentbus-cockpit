@@ -154,7 +154,7 @@ const GROUPS: Group[] = [
         line: "Tools they may never use, one per line." },
     ],
     side: [
-      "These rules apply only to Sandbox sessions. Direct and Copy sessions have none.",
+      "Forbid applies in every session. Allow and Ask apply only in Sandbox sessions: Direct and Copy sessions never ask.",
       "AgentBus decides every command and tool: Forbid wins, then Ask, then Allow.",
       "By default Allow holds * (every command) and tool:* (every tool), so with the default rules nothing is held.",
       "A command or tool is held for you only when you narrow Allow and it matches none of the lists.",
