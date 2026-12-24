@@ -481,7 +481,8 @@ tr.ev-open > td { background: var(--bg); border-bottom: 1px solid var(--line); p
 .nd-recent button:hover, .nd-recent button.on { color: var(--ink); }
 .nd-recent code { font-size: var(--fs-xs); }
 /* Choose a folder (FolderBrowser.tsx), over New session: the path as parts,
-   then the folders, in the picks' own look. A long list scrolls in place. */
+   then the folders, in the picks' own look. The list has a fixed height so its
+   rows, ".." first, stay in the same place as the folders change. */
 .nd-frow .nd-browse { flex: none; }
 .fd-path { display: flex; flex-wrap: wrap; align-items: baseline; }
 .fd-path .crumb { font-size: var(--fs-s); }
@@ -492,7 +493,7 @@ tr.ev-open > td { background: var(--bg); border-bottom: 1px solid var(--line); p
 .fd-list .fd-child, .fd-list .fd-up, .folder-dialog .fd-home { display: flex; align-items: center; gap: 0.375rem; font-size: var(--fs-s); padding: 0.1875rem 0.375rem; }
 .fd-list .fd-child svg, .fd-list .fd-up svg, .folder-dialog .fd-home svg { flex: none; }
 .fd-list .fd-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fd-list { max-height: 16rem; overflow-y: auto; }
+.fd-list { height: 16rem; overflow-y: auto; }
 .fd-list .fd-new { align-self: flex-start; }
 .nd-note { font-size: var(--fs-xs); color: var(--ink3); margin-top: -0.375rem; }
 .nd-sandbox { display: flex; flex-direction: column; gap: 0.25rem; margin-top: 0.125rem; }
